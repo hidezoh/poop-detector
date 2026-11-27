@@ -1,13 +1,20 @@
 # poop-detector 🐶💩
 
-ラズパイ + カメラで庭などを常時監視し、**犬のフンを検出したらスマホに通知**するアプリです。
+庭などを常時監視し、**犬のフンを検出したらスマホに通知**するアプリです。
+カメラは 2 通りから選べます。
+
+| モード | カメラ | 推論する場所 | 向いている人 |
+|---|---|---|---|
+| **ラズパイモード** | ラズパイ + カメラモジュール / USB カメラ | ラズパイ | 屋外に常設したい |
+| **スマホモード** | 使っていない古いスマホのブラウザ | 家の PC / ラズパイ (FastAPI サーバー) | 部品を買わずにすぐ試したい |
 
 ```
-カメラ (USB / Pi Camera) ─▶ YOLOv8n (ONNX Runtime) ─▶ 連続検出 & クールダウン判定
-                                                         │
-                                  画像保存 (ローカル / S3) ◀┤
-                                                         ├─▶ LINE (Messaging API)
-                                                         └─▶ Firebase Cloud Messaging
+[ラズパイモード]
+カメラ (USB / Pi Camera) ──────────────▶ YOLOv8n (ONNX Runtime) ─▶ 連続検出 & クールダウン判定
+                                              ▲                        │
+[スマホモード]                                │       画像保存 (ローカル / S3) ◀┤
+古いスマホ (PWA) ─ HTTPS ─▶ Cloudflare Tunnel ─▶ FastAPI                 ├─▶ LINE (Messaging API)
+   ▲ 検出結果をオーバーレイ表示 ◀──────────────┘                         └─▶ Firebase Cloud Messaging
 ```
 
 ## 特長
@@ -17,18 +24,18 @@
 - **モデル差し替えが簡単**: 初期状態は COCO の `dog` で代用。学習したフン検出モデルに
   `.env` の 2 行を変えるだけで切り替えられる (クラス名は ONNX のメタデータから自動取得)。
 - **USB カメラとラズパイカメラモジュール (picamera2) の両対応**。
+- **古いスマホをカメラにできる**: ブラウザで URL を開くだけ (アプリのインストール不要、PWA)。
 - systemd で自動起動・異常終了時の自動再起動。
 
 ## 必要なハードウェア
 
-| 物 | 推奨 |
-|---|---|
-| 本体 | Raspberry Pi 5 (4GB 以上)。Pi 4 (4GB) でも動作可 |
-| カメラ | Raspberry Pi Camera Module 3 (夜間も見るなら NoIR + IR ライト) / USB Web カメラ |
-| ストレージ | microSD 32GB 以上 (A2 クラス) |
-| 電源 | 公式電源 (Pi 5 は 27W USB-C) |
+**ラズパイモード**: Raspberry Pi 5 (4GB 以上)、Camera Module 3 か USB カメラ、microSD 32GB 以上、
+公式電源、Active Cooler。
 
-詳細は [docs/hardware.md](docs/hardware.md) 。
+**スマホモード**: 古いスマホ (最新の Chrome が入る Android 8 以降か、iOS 16.4 以降の iPhone が目安)、充電器、
+スマホスタンド。加えて、サーバーを動かす常時起動の PC・Mac・ラズパイのどれか 1 台。
+
+詳細と比較は [docs/hardware.md](docs/hardware.md) 。
 
 ## 通知サービスについて (重要)
 
@@ -104,6 +111,72 @@ poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通�
 
 検出画像は `captures/YYYY-MM-DD/` に保存され、`STORAGE_MAX_FILES` 枚を超えると古い順に消えます。
 
+## 古いスマホを使う方法 (スマホモード)
+
+使わなくなったスマホを窓際などに置いてカメラにします。スマホは**ブラウザで URL を開くだけ**です。
+推論は家の PC / Mac / ラズパイで動かす FastAPI サーバー (`poop-detector-server`) が行い、
+検出したら LINE / FCM に通知します。
+
+### 1. サーバーを起動する (PC / Mac / ラズパイ)
+
+```bash
+pip install -e ".[server]"
+python training/export_onnx.py          # モデルがまだなければ
+cp .env.example .env                    # LINE / FCM と SERVER_API_TOKEN を設定
+openssl rand -hex 24                    # SERVER_API_TOKEN に使う値を作る
+poop-detector-server                    # http://0.0.0.0:8000 で起動 (--dry-run で通知なし)
+```
+
+### 2. HTTPS で公開する (Cloudflare Tunnel)
+
+スマホのブラウザがカメラを使えるのは **HTTPS のページだけ**です (`http://192.168.x.x` では動きません)。
+[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) を使うと、
+ルーターの設定や証明書なしでローカルのサーバーを HTTPS で公開できます。
+
+```bash
+brew install cloudflared                # Mac。ラズパイ・Linux は公式のパッケージを使う
+cloudflared tunnel --url http://localhost:8000
+# → https://xxxx-xxxx.trycloudflare.com のような URL が表示される
+```
+
+- 上の「Quick Tunnel」はアカウント不要で手軽ですが、**起動するたびに URL が変わります**。常用するなら
+  Cloudflare アカウントと自分のドメインで名前付きトンネル (`cloudflared tunnel create`) を作ると URL が固定されます。
+- 公開 URL は誰でもアクセスできるので、**`SERVER_API_TOKEN` を必ず設定**してください。
+  さらに絞るなら Cloudflare Access (メール認証など) を前段に置きます。
+- WebSocket もそのまま Tunnel を通ります。
+
+### 3. スマホで開く
+
+1. スマホのブラウザで `https://<公開URL>/?token=<SERVER_API_TOKEN>&camera=garden` を開く。
+   トークンとカメラ名は端末に保存され、URL からは消えます (次回からは `https://<公開URL>/` だけで OK)。
+2. 「監視を開始」→ カメラの使用を許可。検出結果が映像に枠で重なって表示されます。
+3. ホーム画面に追加 (Android: メニュー →「ホーム画面に追加」/ iOS: 共有 →「ホーム画面に追加」) すると
+   アプリのように全画面で開けます。
+4. 「設定」で送信間隔 (既定 3 秒)、WebSocket / HTTP、画像サイズ、前面・背面カメラを変えられます。
+
+### スマホを常時カメラにするときの注意
+
+- **画面を点けたまま、ブラウザを前面にしておく**必要があります (バックグラウンドではカメラが止まる)。
+  対応端末では Wake Lock で画面の消灯を防ぎますが、端末の「自動ロック」もオフにしておくと確実です。
+- 充電しっぱなしになるので、バッテリーの膨張に注意 (充電上限 80% の設定があれば有効に)。
+- 複数台使うときはカメラ名を変えると、通知に `[garden]` のように表示され、クールダウンも別々に数えます。
+
+### API
+
+| メソッド | パス | 内容 |
+|---|---|---|
+| GET | `/` | PWA |
+| GET | `/api/health` | 死活確認・検出対象クラス |
+| POST | `/api/detect` | multipart の `image` (と `camera_id`) を受けて検出結果を返す |
+| WS | `/ws/detect?camera_id=..&token=..` | JPEG をバイナリで送ると 1 枚ごとに JSON で結果を返す |
+
+認証は HTTP が `Authorization: Bearer <token>`、WebSocket が `?token=<token>` です。レスポンスの例:
+
+```json
+{"width": 960, "height": 540, "inference_ms": 52.1, "notified": ["dog"],
+ "detections": [{"label": "dog", "confidence": 0.91, "box": [410, 220, 590, 470]}]}
+```
+
 ## フン検出モデルを作る
 
 [training/README.md](training/README.md) を参照してください (データ収集 → アノテーション → 学習 → ONNX 化)。
@@ -111,7 +184,7 @@ poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通�
 ## 開発
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]"     # server の依存も入る
 pytest
 ruff check .
 ```
@@ -119,7 +192,9 @@ ruff check .
 ## ディレクトリ構成
 
 ```
-src/poop_detector/   main.py (ループ) / camera.py / detector.py / storage.py / config.py / notify/
+src/poop_detector/   main.py (ラズパイのループ) / server.py (スマホ用 FastAPI) / pipeline.py (検出〜通知の共通処理)
+                     camera.py / detector.py / storage.py / config.py / notify/
+web-camera/          スマホ用 PWA (index.html / app.js / sw.js / manifest)
 training/            学習・ONNX エクスポート
 scripts/             ラズパイへのインストール・起動
 systemd/             サービス定義
@@ -128,7 +203,7 @@ docs/                ハードウェア・ラズパイのセットアップ
 
 ## 今後
 
-- FastAPI の通知サーバー (検出履歴の閲覧、画像の配信、通知先の管理)
+- 検出履歴の閲覧・画像の配信 (FastAPI サーバーの拡張)
 - Raspberry Pi AI HAT+ (Hailo) による推論の高速化
 - 検出した場所 (エリア) の指定 (ROI)
 

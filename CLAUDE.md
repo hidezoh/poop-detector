@@ -4,7 +4,12 @@
 
 ## 構成
 
-- `src/poop_detector/main.py` — メインループ (カメラ → 検出 → NotificationGate → 保存 → 通知)
+2 つのモードがあり、検出〜通知は `pipeline.DetectionPipeline` を共有する。
+
+- `src/poop_detector/pipeline.py` — 検出 → NotificationGate (連続検出・クールダウン、カメラごと) → 保存 → 通知
+- `main.py` — ラズパイモードのメインループ (カメラから一定間隔で pipeline に渡す)
+- `server.py` — スマホモードの FastAPI (`/api/detect`、`/ws/detect`、PWA の配信)。推論は `asyncio.to_thread`
+- `web-camera/` — スマホ用 PWA (ビルドなしの素の HTML / JS)。静的ファイルを変えたら `sw.js` の VERSION を上げる
 - `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / 画像ファイル
 - `detector.py` — YOLOv8 ONNX 推論 (前処理 letterbox、後処理 + numpy NMS)
 - `notify/` — `Notifier` プロトコル。`line.py` (Messaging API)、`fcm.py` (HTTP v1)
@@ -21,6 +26,9 @@
 - 1 つの通知先の失敗で他の通知やメインループを止めない (`send_all`)。
 - 秘密情報 (`.env`、`secrets/`、サービスアカウント JSON) と `*.onnx` / `*.pt` / 学習画像はコミットしない。
 - ラズパイの CPU・SD カード容量が限られる前提で書く (間隔をあけた推論、画像の上限枚数)。
+- サーバーは Cloudflare Tunnel で外部公開される前提。新しいエンドポイントにも `SERVER_API_TOKEN` の確認と
+  サイズ上限を付ける。`camera_id` など外部から来る値は `sanitize_camera_id` などで無害化する。
+- PWA は HTTPS (secure context) 前提。外部ライブラリや CDN を使わず、古いスマホのブラウザで動く範囲で書く。
 
 ## 開発コマンド
 
@@ -29,6 +37,7 @@ uv venv && uv pip install -e ".[dev]"   # または python -m venv .venv && pip 
 pytest                                  # テスト
 ruff check .                            # lint
 poop-detector --image x.jpg --once --dry-run   # モデルを置いた状態での動作確認
+poop-detector-server --dry-run          # スマホモードのサーバー (http://localhost:8000)
 ```
 
 ## 規約

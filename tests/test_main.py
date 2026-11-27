@@ -6,7 +6,8 @@ import numpy as np
 
 from poop_detector.config import Settings
 from poop_detector.detector import Detection
-from poop_detector.main import NotificationGate, run
+from poop_detector.main import run
+from poop_detector.pipeline import DetectionPipeline, NotificationGate
 from poop_detector.storage import ImageStorage
 
 
@@ -84,6 +85,17 @@ def test_run_dry_run_does_not_notify(tmp_path):
     run(Settings(_env_file=None), StubCamera(), StubDetector(), [notifier],
         ImageStorage(tmp_path), threading.Event(), once=True, dry_run=True)
     assert notifier.sent == []
+
+
+def test_pipeline_cooldown_is_per_source(tmp_path):
+    notifier = RecordingNotifier()
+    pipeline = DetectionPipeline(StubDetector(), [notifier], ImageStorage(tmp_path),
+                                 cooldown_sec=600, min_consecutive_hits=1)
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    assert pipeline.process(frame, "garden").notified == {"dog"}
+    assert pipeline.process(frame, "garden").notified == set()   # クールダウン中
+    assert pipeline.process(frame, "balcony").notified == {"dog"}  # 別カメラは別扱い
+    assert "[balcony]" in notifier.sent[-1].message
 
 
 def test_storage_keeps_max_files(tmp_path):

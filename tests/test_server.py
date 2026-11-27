@@ -1,0 +1,134 @@
+"""server.py (スマホモード) のテスト。検出器はスタブ、通知は記録するだけ。"""
+
+import cv2
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from poop_detector.config import Settings
+from poop_detector.detector import Detection
+from poop_detector.pipeline import DetectionPipeline
+from poop_detector.server import create_app, sanitize_camera_id
+from poop_detector.storage import ImageStorage
+
+
+class StubDetector:
+    target_classes = {"dog"}
+
+    def detect(self, frame):
+        return [Detection("dog", 0.91, (10, 20, 110, 220))]
+
+
+class RecordingNotifier:
+    name = "rec"
+
+    def __init__(self):
+        self.sent = []
+
+    def send(self, n):
+        self.sent.append(n)
+
+
+def jpeg(w=320, h=240) -> bytes:
+    ok, buf = cv2.imencode(".jpg", np.zeros((h, w, 3), dtype=np.uint8))
+    assert ok
+    return buf.tobytes()
+
+
+def make_client(tmp_path, token=None, web_dir=None, max_upload_bytes=5_000_000):
+    settings = Settings(_env_file=None, server_api_token=token,
+                        max_upload_bytes=max_upload_bytes)
+    notifier = RecordingNotifier()
+    pipeline = DetectionPipeline(StubDetector(), [notifier], ImageStorage(tmp_path / "cap"),
+                                 cooldown_sec=600, min_consecutive_hits=1)
+    return TestClient(create_app(settings, pipeline, web_dir)), notifier
+
+
+def test_health(tmp_path):
+    client, _ = make_client(tmp_path)
+    assert client.get("/api/health").json() == {
+        "status": "ok", "target_classes": ["dog"], "auth_required": False,
+    }
+
+
+def test_post_detect_returns_result_and_notifies_once(tmp_path):
+    client, notifier = make_client(tmp_path)
+    files = {"image": ("f.jpg", jpeg(), "image/jpeg")}
+
+    r = client.post("/api/detect", files=files, data={"camera_id": "garden"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["width"] == 320 and body["height"] == 240
+    assert body["detections"] == [{"label": "dog", "confidence": 0.91, "box": [10, 20, 110, 220]}]
+    assert body["notified"] == ["dog"]
+
+    # クールダウン中は通知しない
+    r2 = client.post("/api/detect", files=files, data={"camera_id": "garden"})
+    assert r2.json()["notified"] == []
+    assert len(notifier.sent) == 1
+    assert "[garden]" in notifier.sent[0].message
+
+
+def test_post_detect_rejects_bad_image(tmp_path):
+    client, _ = make_client(tmp_path)
+    r = client.post("/api/detect", files={"image": ("x.jpg", b"not an image", "image/jpeg")})
+    assert r.status_code == 400
+
+
+def test_post_detect_rejects_too_large(tmp_path):
+    client, _ = make_client(tmp_path, max_upload_bytes=100)
+    r = client.post("/api/detect", files={"image": ("f.jpg", jpeg(), "image/jpeg")})
+    assert r.status_code == 413
+
+
+def test_post_detect_requires_token(tmp_path):
+    client, _ = make_client(tmp_path, token="s3cret")
+    files = {"image": ("f.jpg", jpeg(), "image/jpeg")}
+    assert client.post("/api/detect", files=files).status_code == 401
+    assert client.post("/api/detect", files=files,
+                       headers={"Authorization": "Bearer wrong"}).status_code == 401
+    ok = client.post("/api/detect", files=files, headers={"Authorization": "Bearer s3cret"})
+    assert ok.status_code == 200
+
+
+def test_websocket_stream(tmp_path):
+    client, notifier = make_client(tmp_path)
+    with client.websocket_connect("/ws/detect?camera_id=balcony") as ws:
+        ws.send_bytes(jpeg())
+        first = ws.receive_json()
+        ws.send_bytes(jpeg())
+        second = ws.receive_json()
+        ws.send_bytes(b"garbage")
+        err = ws.receive_json()
+    assert first["notified"] == ["dog"] and first["detections"][0]["label"] == "dog"
+    assert second["notified"] == []
+    assert "error" in err
+    assert len(notifier.sent) == 1
+
+
+def test_websocket_requires_token(tmp_path):
+    client, _ = make_client(tmp_path, token="s3cret")
+    with pytest.raises(WebSocketDisconnect) as e, \
+            client.websocket_connect("/ws/detect") as ws:
+        ws.receive_json()
+    assert e.value.code == 1008
+    with client.websocket_connect("/ws/detect?token=s3cret") as ws:
+        ws.send_bytes(jpeg())
+        assert ws.receive_json()["detections"]
+
+
+def test_serves_pwa(tmp_path):
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<title>Poop Camera</title>")
+    client, _ = make_client(tmp_path, web_dir=web)
+    assert "Poop Camera" in client.get("/").text
+    assert client.get("/api/health").status_code == 200  # API がマウントに食われない
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("garden", "garden"), ("../../etc", "etc"), ("", "phone"), ("庭 cam!", "庭cam"),
+])
+def test_sanitize_camera_id(raw, expected):
+    assert sanitize_camera_id(raw) == expected

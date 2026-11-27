@@ -1,8 +1,9 @@
-"""メインループ: カメラからフレーム取得 → 検出 → (条件を満たせば) 画像保存して通知。
+"""メインループ (ラズパイモード): カメラ → 検出 → (条件を満たせば) 画像保存して通知。
 
 - DETECTION_INTERVAL_SEC ごとに 1 フレームだけ推論する (ラズパイの CPU 負荷を抑える)。
 - MIN_CONSECUTIVE_HITS フレーム連続で検出したときだけ通知する (一瞬の誤検出対策)。
 - 通知したクラスは COOLDOWN_SEC の間は再通知しない (同じものを何度も通知しない)。
+検出〜通知の本体は pipeline.DetectionPipeline (スマホモードの server.py と共通)。
 
 使い方:
     poop-detector                     # 常時監視
@@ -17,44 +18,15 @@ import logging
 import signal
 import threading
 import time
-from collections.abc import Callable
 
 from poop_detector.camera import Camera, ImageFileCamera, open_camera
 from poop_detector.config import Settings, get_settings
-from poop_detector.detector import Detection, Detector, draw_detections
-from poop_detector.notify import Notification, Notifier, send_all
+from poop_detector.detector import Detector
+from poop_detector.notify import Notifier
+from poop_detector.pipeline import DetectionPipeline
 from poop_detector.storage import ImageStorage
 
 logger = logging.getLogger("poop_detector")
-
-
-class NotificationGate:
-    """連続検出数とクールダウンで、通知するかどうかを判定する。"""
-
-    def __init__(self, cooldown_sec: float, min_consecutive_hits: int = 1,
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        self.cooldown_sec = cooldown_sec
-        self.min_hits = min_consecutive_hits
-        self.clock = clock
-        self._hits: dict[str, int] = {}
-        self._last_notified: dict[str, float] = {}
-
-    def update(self, labels: set[str]) -> set[str]:
-        """今回のフレームで検出したラベルを渡し、通知すべきラベルを返す。"""
-        now = self.clock()
-        for label in list(self._hits):
-            if label not in labels:
-                self._hits[label] = 0  # 途切れたらリセット
-        to_notify: set[str] = set()
-        for label in labels:
-            self._hits[label] = self._hits.get(label, 0) + 1
-            if self._hits[label] < self.min_hits:
-                continue
-            last = self._last_notified.get(label)
-            if last is None or now - last >= self.cooldown_sec:
-                self._last_notified[label] = now
-                to_notify.add(label)
-        return to_notify
 
 
 def build_notifiers(s: Settings) -> list[Notifier]:
@@ -77,20 +49,29 @@ def build_notifiers(s: Settings) -> list[Notifier]:
     return notifiers
 
 
-def format_message(detections: list[Detection], labels: set[str]) -> Notification:
-    hits = [d for d in detections if d.label in labels]
-    summary = ", ".join(f"{d.label} ({d.confidence:.0%})" for d in hits)
-    return Notification(
-        title="🐶 フンを検出しました",
-        message=f"{time.strftime('%Y-%m-%d %H:%M:%S')} に検出: {summary}",
+def build_detector(s: Settings) -> Detector:
+    return Detector.from_model_path(
+        s.model_path,
+        num_threads=s.num_threads,
+        target_classes=s.target_classes,
+        confidence_threshold=s.confidence_threshold,
+        iou_threshold=s.iou_threshold,
+        input_size=s.input_size,
     )
+
+
+def setup_logging(s: Settings) -> None:
+    logging.basicConfig(level=s.log_level,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
 def run(settings: Settings, camera: Camera, detector: Detector, notifiers: list[Notifier],
         storage: ImageStorage, stop_event: threading.Event, *, once: bool = False,
         dry_run: bool = False) -> None:
-    gate = NotificationGate(settings.cooldown_sec,
-                            1 if once else settings.min_consecutive_hits)
+    pipeline = DetectionPipeline(
+        detector, notifiers, storage, settings.cooldown_sec,
+        1 if once else settings.min_consecutive_hits, dry_run=dry_run,
+    )
     logger.info("監視を開始: 対象=%s 間隔=%.1fs クールダウン=%.0fs",
                 sorted(detector.target_classes or []), settings.detection_interval_sec,
                 settings.cooldown_sec)
@@ -98,19 +79,7 @@ def run(settings: Settings, camera: Camera, detector: Detector, notifiers: list[
         started = time.monotonic()
         frame = camera.read()
         if frame is not None:
-            detections = detector.detect(frame)
-            if detections:
-                logger.debug("検出: %s", detections)
-            to_notify = gate.update({d.label for d in detections})
-            if to_notify:
-                notification = format_message(detections, to_notify)
-                saved = storage.save(draw_detections(frame, detections),
-                                     "_".join(sorted(to_notify)))
-                notification = Notification(notification.title, notification.message,
-                                            saved.path, saved.url)
-                logger.info("%s (画像: %s)", notification.message, saved.path)
-                if not dry_run:
-                    send_all(notifiers, notification)
+            pipeline.process(frame)
         if once:
             break
         elapsed = time.monotonic() - started
@@ -119,28 +88,20 @@ def run(settings: Settings, camera: Camera, detector: Detector, notifiers: list[
 
 
 def cli(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="犬のフン検出・通知")
+    parser = argparse.ArgumentParser(description="犬のフン検出・通知 (ラズパイ / USB カメラ)")
     parser.add_argument("--dry-run", action="store_true", help="通知を送らない")
     parser.add_argument("--once", action="store_true", help="1 フレームだけ処理して終了")
     parser.add_argument("--image", help="カメラの代わりに画像ファイルを使う (動作確認用)")
     args = parser.parse_args(argv)
 
     settings = get_settings()
-    logging.basicConfig(level=settings.log_level,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    setup_logging(settings)
 
     stop_event = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):  # systemd の停止に対応
         signal.signal(sig, lambda *_: stop_event.set())
 
-    detector = Detector.from_model_path(
-        settings.model_path,
-        num_threads=settings.num_threads,
-        target_classes=settings.target_classes,
-        confidence_threshold=settings.confidence_threshold,
-        iou_threshold=settings.iou_threshold,
-        input_size=settings.input_size,
-    )
+    detector = build_detector(settings)
     camera = ImageFileCamera(args.image) if args.image else open_camera(settings)
     try:
         run(settings, camera, detector, [] if args.dry_run else build_notifiers(settings),

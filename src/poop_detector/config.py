@@ -50,6 +50,14 @@ class Settings(BaseSettings):
     s3_url_expires_sec: int = 86400
     aws_region: str = "ap-northeast-1"
 
+    # ---- スマホモード (FastAPI サーバー) ----
+    server_host: str = "0.0.0.0"
+    server_port: int = 8000
+    # 外部公開 (Cloudflare Tunnel 等) するなら必ず設定する
+    server_api_token: SecretStr | None = None
+    max_upload_bytes: int = 5 * 1024 * 1024
+    web_camera_dir: Path = Path("web-camera")
+
     log_level: str = "INFO"
 
     @property
