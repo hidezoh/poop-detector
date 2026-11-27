@@ -1,0 +1,71 @@
+"""設定管理。環境変数 (と .env) から Pydantic Settings で読み込む。"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # ---- カメラ ----
+    camera_backend: Literal["opencv", "picamera2"] = "opencv"
+    camera_index: int = 0
+    frame_width: int = 1280
+    frame_height: int = 720
+
+    # ---- 検出 ----
+    model_path: Path = Path("src/poop_detector/models/yolov8n.onnx")
+    target_classes: list[str] = Field(default_factory=lambda: ["dog"])
+    confidence_threshold: float = Field(0.5, ge=0.0, le=1.0)
+    iou_threshold: float = Field(0.45, ge=0.0, le=1.0)
+    input_size: int = 640
+    num_threads: int = 4
+
+    # ---- ループ制御 ----
+    detection_interval_sec: float = Field(1.0, gt=0)
+    cooldown_sec: float = Field(600.0, ge=0)
+    min_consecutive_hits: int = Field(3, ge=1)
+
+    # ---- LINE Messaging API ----
+    line_channel_access_token: SecretStr | None = None
+    line_to: str | None = None
+
+    # ---- FCM HTTP v1 ----
+    fcm_project_id: str | None = None
+    fcm_service_account_file: Path | None = None
+    fcm_device_tokens: list[str] = Field(default_factory=list)
+    fcm_topic: str | None = None
+
+    # ---- 画像保存 ----
+    storage_dir: Path = Path("captures")
+    storage_max_files: int = 500
+    s3_bucket: str | None = None
+    s3_prefix: str = "poop-detector/"
+    s3_url_expires_sec: int = 86400
+    aws_region: str = "ap-northeast-1"
+
+    log_level: str = "INFO"
+
+    @property
+    def line_enabled(self) -> bool:
+        token = self.line_channel_access_token
+        return bool(token and token.get_secret_value())
+
+    @property
+    def fcm_enabled(self) -> bool:
+        return bool(
+            self.fcm_project_id
+            and self.fcm_service_account_file
+            and (self.fcm_device_tokens or self.fcm_topic)
+        )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

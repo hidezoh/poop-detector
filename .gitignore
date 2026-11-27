@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# 秘密情報
+.env
+secrets/
+*service-account*.json
+
+# モデル・学習成果物 (大きいのでコミットしない)
+*.onnx
+*.pt
+src/poop_detector/models/*
+!src/poop_detector/models/.gitkeep
+training/runs/
+runs/
+
+# データセット (画像はコミットしない。data.yaml だけ残す)
+training/dataset/*
+!training/dataset/.gitkeep
+!training/dataset/data.yaml
+
+# 検出画像
+captures/
+
+# OS / エディタ
+.DS_Store
+.idea/
+.vscode/

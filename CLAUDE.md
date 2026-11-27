@@ -1,0 +1,39 @@
+# poop-detector — Claude Code 規約
+
+ラズパイ + カメラで犬のフンを検出し、LINE / FCM でスマホに通知する Python アプリ。
+
+## 構成
+
+- `src/poop_detector/main.py` — メインループ (カメラ → 検出 → NotificationGate → 保存 → 通知)
+- `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / 画像ファイル
+- `detector.py` — YOLOv8 ONNX 推論 (前処理 letterbox、後処理 + numpy NMS)
+- `notify/` — `Notifier` プロトコル。`line.py` (Messaging API)、`fcm.py` (HTTP v1)
+- `storage.py` — 画像のローカル保存 + 任意で S3 (署名付き URL)
+- `config.py` — Pydantic Settings。設定は必ずここに追加し、`.env.example` も更新する
+- `training/` — ultralytics での学習と ONNX エクスポート (PC 用。ラズパイ側から import しない)
+
+## 守ること
+
+- **ラズパイ側 (`src/`) に PyTorch / ultralytics を依存させない。** 推論は ONNX Runtime + numpy + OpenCV のみ。
+- picamera2 はラズパイ専用。`PiCamera2Camera` の中でだけ import する (mac / CI で import エラーにしない)。
+- **LINE Notify (終了済み) と FCM 旧 API (サーバーキー) は使わない。** Messaging API / FCM v1 を使う。
+- 外部 API 呼び出しは `requests.Session` を注入できる形にし、テストは偽セッションで行う (実 API を叩かない)。
+- 1 つの通知先の失敗で他の通知やメインループを止めない (`send_all`)。
+- 秘密情報 (`.env`、`secrets/`、サービスアカウント JSON) と `*.onnx` / `*.pt` / 学習画像はコミットしない。
+- ラズパイの CPU・SD カード容量が限られる前提で書く (間隔をあけた推論、画像の上限枚数)。
+
+## 開発コマンド
+
+```bash
+uv venv && uv pip install -e ".[dev]"   # または python -m venv .venv && pip install -e ".[dev]"
+pytest                                  # テスト
+ruff check .                            # lint
+poop-detector --image x.jpg --once --dry-run   # モデルを置いた状態での動作確認
+```
+
+## 規約
+
+- Python 3.11+ (Raspberry Pi OS Bookworm 標準)。型ヒントを付ける。行長 100。
+- コメント・ドキュメント・コミットメッセージは日本語。
+- 新しい通知先は `notify/<name>.py` に `Notifier` を実装し、`main.build_notifiers` に登録、テストを追加する。
+- 検出モデルの差し替えはコード変更なし (`MODEL_PATH` と `TARGET_CLASSES`) で済む状態を保つ。

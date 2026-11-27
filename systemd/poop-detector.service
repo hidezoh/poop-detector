@@ -1,0 +1,26 @@
+# poop-detector の systemd ユニット。
+# __APP_DIR__ / __APP_USER__ は scripts/install_on_pi.sh が置き換えて
+# /etc/systemd/system/poop-detector.service に配置する。
+[Unit]
+Description=Dog poop detector (camera -> YOLOv8 -> LINE/FCM)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=__APP_USER__
+# カメラデバイス (/dev/video*, libcamera) へのアクセス
+SupplementaryGroups=video
+WorkingDirectory=__APP_DIR__
+ExecStart=__APP_DIR__/scripts/run_detector.sh
+Restart=on-failure
+RestartSec=10
+# 停止時は SIGTERM → main.py がループを抜けてカメラを閉じる
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Environment=PYTHONUNBUFFERED=1
+# 推論で CPU を使い切らないよう少しだけ優先度を下げる
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

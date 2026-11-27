@@ -1,0 +1,81 @@
+# モデル学習手順
+
+COCO には「犬のフン」のクラスがないため、初期状態では `dog` クラスで代用しています。
+本番運用では、自分で集めた画像で YOLOv8n をファインチューニングして `poop` クラスを検出させます。
+
+学習は **GPU のある PC か Google Colab** で行い、ラズパイには ONNX ファイルだけを持っていきます。
+
+## 1. 環境
+
+```bash
+pip install -e ".[training]"
+```
+
+> ultralytics は AGPL-3.0 です。学習・エクスポートにだけ使い、ラズパイ側の推論は
+> ONNX Runtime で行う構成にしています。成果物を配布する場合はライセンスを確認してください。
+
+## 2. データセットを集める
+
+- 実際に設置するカメラの画角・高さ・時間帯 (朝/昼/夕方/夜間 IR) で撮るのが一番効きます。
+- 目安: 最初は 200〜500 枚、精度を見ながら追加。フンが**写っていない**画像 (芝生・落ち葉・石・
+  おもちゃ) も 1〜2 割入れると誤検出が減ります。
+- 公開データセット (Roboflow Universe の dog poop 系など) を足してもよいが、ライセンスを確認する。
+
+## 3. アノテーション
+
+[Label Studio](https://labelstud.io/) や [CVAT](https://www.cvat.ai/) で矩形を付け、YOLO 形式で書き出します。
+
+```
+training/dataset/
+├── data.yaml
+├── images/
+│   ├── train/  *.jpg
+│   └── val/    *.jpg
+└── labels/
+    ├── train/  *.txt   # 1 行 1 物体: <class_id> <cx> <cy> <w> <h> (0〜1 に正規化)
+    └── val/    *.txt
+```
+
+`data.yaml` の例:
+
+```yaml
+path: training/dataset
+train: images/train
+val: images/val
+names:
+  0: poop
+```
+
+画像・ラベルは `.gitignore` 済みです (`data.yaml` だけコミットできます)。
+
+## 4. 学習
+
+```bash
+python training/train.py --data training/dataset/data.yaml --epochs 100 --imgsz 640
+```
+
+結果は `training/runs/poop/weights/best.pt`。`mAP50` が 0.8 前後を目安に、足りなければ画像を足します。
+
+## 5. ONNX にエクスポートしてラズパイへ
+
+```bash
+python training/export_onnx.py --weights training/runs/poop/weights/best.pt --output poop.onnx
+scp src/poop_detector/models/poop.onnx pi@raspberrypi.local:~/poop-detector/src/poop_detector/models/
+```
+
+ラズパイの `.env` を変更してサービスを再起動します。
+
+```dotenv
+MODEL_PATH=src/poop_detector/models/poop.onnx
+TARGET_CLASSES=["poop"]
+```
+
+```bash
+sudo systemctl restart poop-detector
+```
+
+## 速度を上げたいとき
+
+- `--imgsz 320` でエクスポート (と学習) し、`.env` の `INPUT_SIZE=320` にする。小さい物体は苦手になる。
+- `DETECTION_INTERVAL_SEC` を伸ばす (フンは動かないので 2〜5 秒間隔でも十分)。
+- Raspberry Pi AI Kit / AI HAT+ (Hailo) を使う場合は Hailo 向けに別途コンパイルが必要 (未対応)。
