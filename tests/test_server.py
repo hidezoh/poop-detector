@@ -9,7 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 from poop_detector.config import Settings
 from poop_detector.detector import Detection
 from poop_detector.pipeline import DetectionPipeline
-from poop_detector.server import create_app, sanitize_camera_id
+from poop_detector.server import create_app, image_size, sanitize_camera_id
 from poop_detector.storage import ImageStorage
 
 
@@ -95,6 +95,8 @@ def test_post_detect_requires_token(tmp_path):
 def test_websocket_stream(tmp_path):
     client, notifier = make_client(tmp_path)
     with client.websocket_connect("/ws/detect?camera_id=balcony") as ws:
+        ws.send_json({"token": ""})
+        assert ws.receive_json() == {"ready": True, "camera_id": "balcony"}
         ws.send_bytes(jpeg())
         first = ws.receive_json()
         ws.send_bytes(jpeg())
@@ -107,15 +109,68 @@ def test_websocket_stream(tmp_path):
     assert len(notifier.sent) == 1
 
 
-def test_websocket_requires_token(tmp_path):
+@pytest.mark.parametrize("first_message", [
+    {"token": "wrong"},
+    {"token": ""},
+    {},
+    ["s3cret"],
+])
+def test_websocket_rejects_bad_auth(tmp_path, first_message):
     client, _ = make_client(tmp_path, token="s3cret")
     with pytest.raises(WebSocketDisconnect) as e, \
             client.websocket_connect("/ws/detect") as ws:
+        ws.send_json(first_message)
         ws.receive_json()
     assert e.value.code == 1008
-    with client.websocket_connect("/ws/detect?token=s3cret") as ws:
+
+
+def test_websocket_rejects_binary_before_auth(tmp_path):
+    client, _ = make_client(tmp_path)
+    with pytest.raises(WebSocketDisconnect) as e, \
+            client.websocket_connect("/ws/detect") as ws:
+        ws.send_bytes(jpeg())
+        ws.receive_json()
+    assert e.value.code == 1008
+
+
+def test_websocket_token_in_first_message(tmp_path):
+    client, _ = make_client(tmp_path, token="s3cret")
+    with client.websocket_connect("/ws/detect") as ws:
+        ws.send_json({"token": "s3cret"})
+        assert ws.receive_json()["ready"] is True
         ws.send_bytes(jpeg())
         assert ws.receive_json()["detections"]
+
+
+def test_websocket_ignores_token_in_query(tmp_path):
+    """URL のトークンは受け付けない (ログに残るため)。"""
+    client, _ = make_client(tmp_path, token="s3cret")
+    with pytest.raises(WebSocketDisconnect), \
+            client.websocket_connect("/ws/detect?token=s3cret") as ws:
+        ws.send_json({})
+        ws.receive_json()
+
+
+def png_header(w, h) -> bytes:
+    return b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + w.to_bytes(4, "big") + \
+        h.to_bytes(4, "big") + b"\x08\x02\x00\x00\x00"
+
+
+def test_image_size_reads_headers():
+    assert image_size(jpeg(320, 240)) == (320, 240)
+    ok, buf = cv2.imencode(".png", np.zeros((30, 40, 3), dtype=np.uint8))
+    assert image_size(buf.tobytes()) == (40, 30)
+    assert image_size(b"GIF89a....") is None
+    assert image_size(b"\xff\xd8\xff") is None  # 壊れた JPEG
+
+
+def test_rejects_decompression_bomb(tmp_path):
+    """ファイルは小さくても解像度が巨大な画像はデコード前に拒否する。"""
+    client, _ = make_client(tmp_path)
+    bomb = png_header(50000, 50000)
+    r = client.post("/api/detect", files={"image": ("b.png", bomb, "image/png")})
+    assert r.status_code == 400
+    assert "解像度" in r.json()["detail"]
 
 
 def test_serves_pwa(tmp_path):

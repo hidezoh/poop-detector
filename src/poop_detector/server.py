@@ -7,10 +7,12 @@
     GET  /               PWA (web-camera/) を配信
     GET  /api/health     死活確認
     POST /api/detect     multipart の image (JPEG/PNG) を受けて検出結果を返す
-    WS   /ws/detect      バイナリで JPEG を送ると、1 枚ごとに JSON で結果を返す
+    WS   /ws/detect      最初に {"token": ...} を送り、{"ready": true} の後は
+                         バイナリで JPEG を送ると 1 枚ごとに JSON で結果を返す
 
 認証: SERVER_API_TOKEN を設定すると、HTTP は `Authorization: Bearer <token>`、
-WebSocket は `?token=<token>` が必要になる。Cloudflare Tunnel 等で外部公開するなら必ず設定する。
+WebSocket は接続直後の {"token": "<token>"} が必要になる (URL に入れるとログに残るため使わない)。
+Cloudflare Tunnel 等で外部公開するなら必ず設定する。
 
 起動:
     pip install -e ".[server]"
@@ -48,6 +50,8 @@ from poop_detector.pipeline import DetectionPipeline, FrameResult
 logger = logging.getLogger(__name__)
 
 CAMERA_ID_RE = re.compile(r"[^\w\-]+")
+WS_AUTH_TIMEOUT_SEC = 10.0
+MAX_IMAGE_PIXELS = 4096 * 4096
 
 
 def sanitize_camera_id(camera_id: str | None) -> str:
@@ -56,9 +60,44 @@ def sanitize_camera_id(camera_id: str | None) -> str:
     return cleaned or "phone"
 
 
+def image_size(data: bytes) -> tuple[int, int] | None:
+    """デコードせずに JPEG / PNG のヘッダーから (幅, 高さ) を読む。対応外・壊れていれば None。"""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24 and data[12:16] == b"IHDR":
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if data[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            return None
+        marker = data[i + 1]
+        if marker == 0xFF:  # 詰め物の 0xFF
+            i += 1
+            continue
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:  # 長さを持たないマーカー
+            i += 2
+            continue
+        length = int.from_bytes(data[i + 2:i + 4], "big")
+        # SOF0〜SOF15 (DHT=C4, JPG=C8, DAC=CC を除く) に画像サイズがある
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if i + 9 > len(data):
+                return None
+            h = int.from_bytes(data[i + 5:i + 7], "big")
+            w = int.from_bytes(data[i + 7:i + 9], "big")
+            return w, h
+        i += 2 + length
+    return None
+
+
 def decode_image(data: bytes) -> np.ndarray:
     if not data:
         raise ValueError("画像が空です")
+    # 小さなファイルでも展開すると巨大になる画像 (解凍爆弾) を、デコード前に弾く
+    size = image_size(data)
+    if size is None:
+        raise ValueError("JPEG / PNG を送ってください")
+    if size[0] * size[1] > MAX_IMAGE_PIXELS or 0 in size:
+        raise ValueError(f"画像の解像度が大きすぎます ({size[0]}x{size[1]})")
     frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
     if frame is None:
         raise ValueError("画像をデコードできません (JPEG / PNG を送ってください)")
@@ -122,12 +161,20 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
 
     @app.websocket("/ws/detect")
     async def ws_detect(ws: WebSocket, camera_id: str = "phone") -> None:
-        # ブラウザの WebSocket はヘッダーを付けられないのでクエリでトークンを受ける
-        if not token_ok(ws.query_params.get("token")):
+        # ブラウザの WebSocket はヘッダーを付けられず、URL に入れるとアクセスログに残るので、
+        # 接続直後の最初のテキストメッセージ {"token": "..."} で認証する
+        await ws.accept()
+        try:
+            auth = await asyncio.wait_for(ws.receive_json(), timeout=WS_AUTH_TIMEOUT_SEC)
+        except WebSocketDisconnect:
+            return
+        except Exception:  # タイムアウト・JSON でない・バイナリが来た
+            auth = None
+        if not isinstance(auth, dict) or not token_ok(auth.get("token") or None):
             await ws.close(code=status.WS_1008_POLICY_VIOLATION)
             return
-        await ws.accept()
         cam = sanitize_camera_id(camera_id)
+        await ws.send_json({"ready": True, "camera_id": cam})
         logger.info("WebSocket 接続: %s", cam)
         try:
             while True:
@@ -162,6 +209,7 @@ def create_app_from_settings(settings: Settings | None = None, *, dry_run: bool 
         s.cooldown_sec,
         s.min_consecutive_hits,
         dry_run=dry_run,
+        notify_min_interval_sec=s.notify_min_interval_sec,
     )
     if s.server_api_token is None:
         logger.warning("SERVER_API_TOKEN が未設定です。外部公開する場合は必ず設定してください")

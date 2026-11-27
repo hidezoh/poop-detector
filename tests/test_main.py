@@ -98,6 +98,29 @@ def test_pipeline_cooldown_is_per_source(tmp_path):
     assert "[balcony]" in notifier.sent[-1].message
 
 
+def test_pipeline_global_rate_limit_across_sources(tmp_path):
+    """camera_id を変えてもクールダウンをすり抜けて連投できない。"""
+    clock = Clock()
+    notifier = RecordingNotifier()
+    pipeline = DetectionPipeline(StubDetector(), [notifier], ImageStorage(tmp_path),
+                                 cooldown_sec=600, min_consecutive_hits=1, clock=clock,
+                                 notify_min_interval_sec=60)
+    frame = np.zeros((48, 64, 3), dtype=np.uint8)
+    assert pipeline.process(frame, "a").notified == {"dog"}
+    assert pipeline.process(frame, "b").notified == set()  # 全体の間隔内
+    clock.t = 61
+    assert pipeline.process(frame, "c").notified == {"dog"}
+    assert len(notifier.sent) == 2
+
+
+def test_pipeline_caps_number_of_sources(tmp_path):
+    pipeline = DetectionPipeline(StubDetector(), [], ImageStorage(tmp_path),
+                                 cooldown_sec=600, max_sources=3)
+    for i in range(10):
+        pipeline.gate_for(f"cam{i}")
+    assert list(pipeline._gates) == ["cam7", "cam8", "cam9"]
+
+
 def test_storage_keeps_max_files(tmp_path):
     storage = ImageStorage(tmp_path, max_files=2)
     img = np.zeros((10, 10, 3), dtype=np.uint8)

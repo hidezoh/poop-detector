@@ -71,6 +71,7 @@ def run(settings: Settings, camera: Camera, detector: Detector, notifiers: list[
     pipeline = DetectionPipeline(
         detector, notifiers, storage, settings.cooldown_sec,
         1 if once else settings.min_consecutive_hits, dry_run=dry_run,
+        notify_min_interval_sec=settings.notify_min_interval_sec,
     )
     logger.info("監視を開始: 対象=%s 間隔=%.1fs クールダウン=%.0fs",
                 sorted(detector.target_classes or []), settings.detection_interval_sec,

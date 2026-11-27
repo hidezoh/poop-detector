@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -70,9 +71,16 @@ def format_notification(detections: list[Detection], labels: set[str],
 
 
 class DetectionPipeline:
+    """source (カメラ ID) はサーバーでは外部から来る値なので、
+    - 状態を持つカメラ数を max_sources で打ち切り (古いものから捨てる)
+    - カメラをまたいだ全体の通知間隔 notify_min_interval_sec を設ける
+    ことで、ID を変えてクールダウンをすり抜ける・メモリを食い潰すことを防ぐ。
+    """
+
     def __init__(self, detector: Detector, notifiers: list[Notifier], storage: ImageStorage,
                  cooldown_sec: float, min_consecutive_hits: int = 1, dry_run: bool = False,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, *,
+                 notify_min_interval_sec: float = 0.0, max_sources: int = 32) -> None:
         self.detector = detector
         self.notifiers = notifiers
         self.storage = storage
@@ -80,14 +88,29 @@ class DetectionPipeline:
         self.min_hits = min_consecutive_hits
         self.dry_run = dry_run
         self.clock = clock
-        self._gates: dict[str, NotificationGate] = {}
+        self.notify_min_interval_sec = notify_min_interval_sec
+        self.max_sources = max_sources
+        self._gates: OrderedDict[str, NotificationGate] = OrderedDict()
+        self._last_notified_at: float | None = None
         # サーバーでは複数のスマホから同時に呼ばれるので、判定・保存・通知は直列にする
         self._lock = threading.Lock()
 
     def gate_for(self, source: str) -> NotificationGate:
-        if source not in self._gates:
-            self._gates[source] = NotificationGate(self.cooldown_sec, self.min_hits, self.clock)
-        return self._gates[source]
+        gate = self._gates.get(source)
+        if gate is None:
+            gate = NotificationGate(self.cooldown_sec, self.min_hits, self.clock)
+            self._gates[source] = gate
+            while len(self._gates) > self.max_sources:
+                dropped, _ = self._gates.popitem(last=False)
+                logger.warning("カメラ数が上限 (%d) を超えたため %s の状態を破棄",
+                               self.max_sources, dropped)
+        self._gates.move_to_end(source)
+        return gate
+
+    def _globally_rate_limited(self) -> bool:
+        if self.notify_min_interval_sec <= 0 or self._last_notified_at is None:
+            return False
+        return self.clock() - self._last_notified_at < self.notify_min_interval_sec
 
     def process(self, frame: np.ndarray, source: str = "default") -> FrameResult:
         started = time.perf_counter()
@@ -100,6 +123,11 @@ class DetectionPipeline:
             to_notify = self.gate_for(source).update({d.label for d in detections})
             if not to_notify:
                 return FrameResult(detections, inference_ms=inference_ms)
+            if self._globally_rate_limited():
+                logger.warning("[%s] 全体の通知間隔 (%.0fs) 内のため通知を抑止: %s",
+                               source, self.notify_min_interval_sec, sorted(to_notify))
+                return FrameResult(detections, inference_ms=inference_ms)
+            self._last_notified_at = self.clock()
             base = format_notification(detections, to_notify,
                                        None if source == "default" else source)
             saved = self.storage.save(draw_detections(frame, detections),

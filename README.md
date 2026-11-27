@@ -108,6 +108,7 @@ poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通�
 | `DETECTION_INTERVAL_SEC` | `1.0` | 推論間隔 |
 | `MIN_CONSECUTIVE_HITS` | `3` | 連続何回で通知するか |
 | `COOLDOWN_SEC` | `600` | 同じクラスの再通知までの秒数 |
+| `NOTIFY_MIN_INTERVAL_SEC` | `60` | カメラをまたいだ全体の最小通知間隔 |
 
 検出画像は `captures/YYYY-MM-DD/` に保存され、`STORAGE_MAX_FILES` 枚を超えると古い順に消えます。
 
@@ -147,8 +148,9 @@ cloudflared tunnel --url http://localhost:8000
 
 ### 3. スマホで開く
 
-1. スマホのブラウザで `https://<公開URL>/?token=<SERVER_API_TOKEN>&camera=garden` を開く。
+1. スマホのブラウザで `https://<公開URL>/#token=<SERVER_API_TOKEN>&camera=garden` を開く。
    トークンとカメラ名は端末に保存され、URL からは消えます (次回からは `https://<公開URL>/` だけで OK)。
+   `#` 以降はサーバーに送られないので、トークンがアクセスログに残りません。
 2. 「監視を開始」→ カメラの使用を許可。検出結果が映像に枠で重なって表示されます。
 3. ホーム画面に追加 (Android: メニュー →「ホーム画面に追加」/ iOS: 共有 →「ホーム画面に追加」) すると
    アプリのように全画面で開けます。
@@ -160,6 +162,7 @@ cloudflared tunnel --url http://localhost:8000
   対応端末では Wake Lock で画面の消灯を防ぎますが、端末の「自動ロック」もオフにしておくと確実です。
 - 充電しっぱなしになるので、バッテリーの膨張に注意 (充電上限 80% の設定があれば有効に)。
 - 複数台使うときはカメラ名を変えると、通知に `[garden]` のように表示され、クールダウンも別々に数えます。
+  ただし通知の連投を防ぐため、カメラをまたいで `NOTIFY_MIN_INTERVAL_SEC` (既定 60 秒) は次の通知を送りません。
 
 ### API
 
@@ -168,9 +171,11 @@ cloudflared tunnel --url http://localhost:8000
 | GET | `/` | PWA |
 | GET | `/api/health` | 死活確認・検出対象クラス |
 | POST | `/api/detect` | multipart の `image` (と `camera_id`) を受けて検出結果を返す |
-| WS | `/ws/detect?camera_id=..&token=..` | JPEG をバイナリで送ると 1 枚ごとに JSON で結果を返す |
+| WS | `/ws/detect?camera_id=..` | 最初に `{"token": ".."}` を送り、`{"ready": true}` の後は JPEG をバイナリで送ると 1 枚ごとに JSON で結果を返す |
 
-認証は HTTP が `Authorization: Bearer <token>`、WebSocket が `?token=<token>` です。レスポンスの例:
+認証は HTTP が `Authorization: Bearer <token>`、WebSocket が接続直後の最初のメッセージ `{"token": "<token>"}` です
+(トークンを URL に入れるとアクセスログに残るため)。画像は JPEG / PNG、5MB 以下・4096×4096 画素以下に限ります。
+レスポンスの例:
 
 ```json
 {"width": 960, "height": 540, "inference_ms": 52.1, "notified": ["dog"],

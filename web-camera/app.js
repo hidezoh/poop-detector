@@ -32,12 +32,13 @@ function loadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); } catch { /* 初回・プライベートモード */ }
   const s = { ...DEFAULTS, ...saved };
-  // https://example.com/?token=xxx で開いたらトークンを保存して URL から消す
-  const params = new URLSearchParams(location.search);
+  // https://example.com/#token=xxx&camera=garden で開いたら保存して URL から消す。
+  // # 以降 (フラグメント) はサーバーに送られないので、アクセスログにトークンが残らない
+  const params = new URLSearchParams(location.hash.slice(1));
   if (params.has("token")) s.token = params.get("token");
   if (params.has("camera")) s.cameraId = params.get("camera");
   if (params.has("token") || params.has("camera")) {
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", location.pathname + location.search);
     saveSettings(s);
   }
   return s;
@@ -161,24 +162,31 @@ async function sendHttp(blob) {
 }
 
 let wsSentAt = 0;
+let wsReady = false; // 認証が通ったら true
 
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const q = new URLSearchParams({ camera_id: settings.cameraId });
-  if (settings.token) q.set("token", settings.token);
   const url = `${proto}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws/detect?${q}`;
+  wsReady = false;
   ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { wsRetry = 0; setState("監視中 (WebSocket)", "ok"); };
+  // トークンは URL に入れず (ログに残るため)、接続直後の最初のメッセージで送る
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ token: settings.token || "" }));
+    setState("認証中…", "busy");
+  };
   ws.onmessage = (ev) => {
-    inFlight = false;
     const r = JSON.parse(ev.data);
+    if (r.ready) { wsReady = true; wsRetry = 0; setState("監視中 (WebSocket)", "ok"); return; }
+    inFlight = false;
     if (r.error) { setState(`エラー: ${r.error}`, "error"); return; }
     setState("監視中 (WebSocket)", "ok");
     showResult(r, performance.now() - wsSentAt);
   };
   ws.onclose = (ev) => {
     inFlight = false;
+    wsReady = false;
     if (!running) return;
     if (ev.code === 1008) { setState("トークンが違います (設定を確認)", "error"); return; }
     // 指数バックオフで再接続 (最大 30 秒)
@@ -192,7 +200,7 @@ async function tick() {
   if (!running) return;
   timer = setTimeout(tick, settings.interval * 1000);
   if (inFlight || !video.videoWidth) return;
-  if (settings.transport === "ws" && ws?.readyState !== WebSocket.OPEN) return;
+  if (settings.transport === "ws" && (ws?.readyState !== WebSocket.OPEN || !wsReady)) return;
 
   inFlight = true;
   try {

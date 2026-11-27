@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     detection_interval_sec: float = Field(1.0, gt=0)
     cooldown_sec: float = Field(600.0, ge=0)
     min_consecutive_hits: int = Field(3, ge=1)
+    # カメラをまたいだ全体の最小通知間隔 (スマホモードで camera_id を変えた連投を防ぐ)
+    notify_min_interval_sec: float = Field(60.0, ge=0)
 
     # ---- LINE Messaging API ----
     line_channel_access_token: SecretStr | None = None
