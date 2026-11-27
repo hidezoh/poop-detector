@@ -19,6 +19,8 @@ dependencies = [
 s3 = ["boto3>=1.28"]
 # モデル学習・ONNX エクスポート (PC / GPU マシンで使う。ラズパイには入れない)
 training = ["ultralytics>=8.1", "onnx>=1.15", "onnxslim>=0.1"]
+# YOLO-World (文字でクラスを指定) を ONNX 化するとき用。training と合わせて入れる
+world = ["poop-detector[training]", "open_clip_torch>=2.24"]
 # スマホモード (古いスマホをカメラにする) の検出サーバー
 server = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "python-multipart>=0.0.9"]
 dev = ["pytest>=8.0", "ruff>=0.5", "httpx>=0.27", "poop-detector[server]"]

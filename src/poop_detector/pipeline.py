@@ -127,12 +127,16 @@ class DetectionPipeline:
             return False
         return self.clock() - self._last_notified_at < self.notify_min_interval_sec
 
-    def process(self, frame: np.ndarray, source: str = "default") -> FrameResult:
+    def process(self, frame: np.ndarray, source: str = "default",
+                notify: bool = True) -> FrameResult:
+        """notify=False は検出だけ行う (デモ用の画像アップロードなど。通知判定の状態も変えない)。"""
         started = time.perf_counter()
         detections = self.detector.detect(frame)  # ONNX Runtime の run はスレッドセーフ
         inference_ms = (time.perf_counter() - started) * 1000
         if detections:
             logger.debug("[%s] 検出: %s", source, detections)
+        if not notify:
+            return FrameResult(detections, inference_ms=inference_ms)
 
         with self._lock:
             gate = self.gate_for(source)

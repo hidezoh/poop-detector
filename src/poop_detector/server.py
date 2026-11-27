@@ -133,10 +133,10 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
         if not token_ok(given):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "トークンが正しくありません")
 
-    async def process(data: bytes, camera_id: str) -> dict[str, Any]:
+    async def process(data: bytes, camera_id: str, notify: bool = True) -> dict[str, Any]:
         frame = decode_image(data)
         # 推論・通知は同期処理なので、イベントループを止めないようスレッドで実行
-        result = await asyncio.to_thread(pipeline.process, frame, camera_id)
+        result = await asyncio.to_thread(pipeline.process, frame, camera_id, notify)
         return result_to_json(result, frame)
 
     @app.get("/api/health")
@@ -151,12 +151,13 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
     async def detect(
         image: Annotated[UploadFile, File(description="JPEG / PNG 画像")],
         camera_id: Annotated[str, Form()] = "phone",
+        notify: Annotated[bool, Form(description="false なら検出だけ (デモ用)")] = True,
     ) -> dict[str, Any]:
         data = await image.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise HTTPException(413, "画像が大きすぎます")
         try:
-            return await process(data, sanitize_camera_id(camera_id))
+            return await process(data, sanitize_camera_id(camera_id), notify)
         except ValueError as e:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
 

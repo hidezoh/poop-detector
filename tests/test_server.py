@@ -70,6 +70,18 @@ def test_post_detect_returns_result_and_notifies_once(tmp_path):
     assert "[garden]" in notifier.sent[0].message
 
 
+def test_post_detect_notify_false_only_detects(tmp_path):
+    """デモの画像アップロード (notify=false) は通知もクールダウンの消費もしない。"""
+    client, notifier = make_client(tmp_path)
+    files = {"image": ("f.jpg", jpeg(), "image/jpeg")}
+    r = client.post("/api/detect", files=files, data={"camera_id": "garden", "notify": "false"})
+    assert r.json()["detections"] and r.json()["notified"] == []
+    assert notifier.sent == []
+    # 後から来たカメラのフレームは普通に通知される
+    r2 = client.post("/api/detect", files=files, data={"camera_id": "garden"})
+    assert r2.json()["notified"] == ["dog"]
+
+
 def test_post_detect_rejects_bad_image(tmp_path):
     client, _ = make_client(tmp_path)
     r = client.post("/api/detect", files={"image": ("x.jpg", b"not an image", "image/jpeg")})

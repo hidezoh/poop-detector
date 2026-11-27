@@ -25,6 +25,8 @@ let wakeLock = null;
 let lastResult = null;
 let lastResultAt = 0;
 const captureCanvas = document.createElement("canvas");
+const still = $("still");
+let showingStill = false; // 「画像を選んで検出」の画像を表示中
 
 // ---------- 設定 ----------
 
@@ -104,14 +106,16 @@ function drawOverlay() {
   ctx.clearRect(0, 0, w, h);
 
   const r = lastResult;
-  // 古い結果は消す (送信間隔の 2.5 倍を過ぎたら)
-  if (!r || !video.videoWidth || performance.now() - lastResultAt > settings.interval * 2500) return;
+  const [mw, mh] = mediaSize();
+  if (!r || !mw) return;
+  // カメラの古い結果は消す (送信間隔の 2.5 倍を過ぎたら)。選んだ画像の結果は残す
+  if (!showingStill && performance.now() - lastResultAt > settings.interval * 2500) return;
 
-  // video は object-fit: contain なので、表示されている映像の位置と倍率を求める
-  const scale = Math.min(w / video.videoWidth, h / video.videoHeight);
-  const offX = (w - video.videoWidth * scale) / 2;
-  const offY = (h - video.videoHeight * scale) / 2;
-  const k = (video.videoWidth / r.width) * scale; // 送信画像座標 → 画面座標
+  // video / img は object-fit: contain なので、表示されている映像の位置と倍率を求める
+  const scale = Math.min(w / mw, h / mh);
+  const offX = (w - mw * scale) / 2;
+  const offY = (h - mh * scale) / 2;
+  const k = (mw / r.width) * scale; // 送信画像座標 → 画面座標
 
   ctx.lineWidth = 3;
   ctx.font = "bold 15px system-ui, sans-serif";
@@ -137,22 +141,25 @@ function drawOverlay() {
 
 window.addEventListener("resize", drawOverlay);
 
-// ---------- キャプチャと送信 ----------
-
-function captureJpeg() {
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-  const ratio = Math.min(1, settings.maxSide / Math.max(vw, vh));
-  captureCanvas.width = Math.round(vw * ratio);
-  captureCanvas.height = Math.round(vh * ratio);
-  captureCanvas.getContext("2d").drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
-  return new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.8));
+function mediaSize() {
+  return showingStill ? [still.naturalWidth, still.naturalHeight] : [video.videoWidth, video.videoHeight];
 }
 
-async function sendHttp(blob) {
+// ---------- キャプチャと送信 ----------
+
+function captureJpeg(source = video, sw = video.videoWidth, sh = video.videoHeight) {
+  const ratio = Math.min(1, settings.maxSide / Math.max(sw, sh));
+  captureCanvas.width = Math.round(sw * ratio);
+  captureCanvas.height = Math.round(sh * ratio);
+  captureCanvas.getContext("2d").drawImage(source, 0, 0, captureCanvas.width, captureCanvas.height);
+  return new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.85));
+}
+
+async function sendHttp(blob, { notify = true } = {}) {
   const body = new FormData();
   body.append("image", blob, "frame.jpg");
   body.append("camera_id", settings.cameraId);
+  if (!notify) body.append("notify", "false");
   const headers = settings.token ? { Authorization: `Bearer ${settings.token}` } : {};
   const started = performance.now();
   const res = await fetch("api/detect", { method: "POST", body, headers });
@@ -235,7 +242,48 @@ document.addEventListener("visibilitychange", () => {
 
 // ---------- 開始 / 停止 ----------
 
+function hideStill() {
+  showingStill = false;
+  still.hidden = true;
+  stage.classList.remove("still");
+  if (still.src) URL.revokeObjectURL(still.src);
+  still.removeAttribute("src");
+}
+
+// ---------- デモ: 画像を選んで検出 (通知は送らない) ----------
+
+$("upload").addEventListener("change", async (ev) => {
+  const file = ev.target.files?.[0];
+  ev.target.value = ""; // 同じ画像をもう一度選べるように
+  if (!file) return;
+  if (running) await stop();
+  hideStill();
+  still.src = URL.createObjectURL(file);
+  try {
+    await still.decode();
+  } catch {
+    setState("画像を読み込めません", "error");
+    hideStill();
+    return;
+  }
+  showingStill = true;
+  still.hidden = false;
+  stage.classList.add("still");
+  lastResult = null;
+  drawOverlay();
+  setState("検出中…", "busy");
+  try {
+    await sendHttp(await captureJpeg(still, still.naturalWidth, still.naturalHeight), { notify: false });
+    const n = lastResult.detections.length;
+    setState(n ? `画像から ${n} 件検出しました (通知は送りません)` : "画像からは検出されませんでした", n ? "ok" : "idle");
+    $("last").textContent = "";
+  } catch (e) {
+    setState(`エラー: ${e.message}`, "error");
+  }
+});
+
 async function start() {
+  hideStill();
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     setState("カメラを使うには HTTPS で開いてください", "error");
     return;

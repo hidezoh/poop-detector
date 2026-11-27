@@ -74,6 +74,22 @@ TARGET_CLASSES=["poop"]
 sudo systemctl restart poop-detector
 ```
 
+## 参考: YOLO-World (学習なし) は犬のフンには使えなかった
+
+YOLO-World は、検出したいものを文字で指定できるモデルです。`export_onnx.py --classes` で
+クラスを固定した ONNX を作れば、そのまま `detector.py` で動きます。
+
+```bash
+pip install -e ".[world]"
+python training/export_onnx.py --weights yolov8s-worldv2.pt \
+    --classes "dog poop" "dog" "person" --output world.onnx
+```
+
+ただし、Wikimedia Commons の犬のフンの写真 8 枚 (2026-11-27) で試したところ、
+"dog poop" / "dog feces" / "pile of dog poop" など 7 通りの言い方のどれでも、確信度は最大 0.1 にとどまりました。
+同じモデルでも、バスの写真では person 0.92 / bus 0.89 と正しく検出できています。
+汎用の学習データにフンがほとんど含まれていないためと考えられ、**フン検出には上記のファインチューニングが必要**です。
+
 ## 速度を上げたいとき
 
 - `--imgsz 320` でエクスポート (と学習) し、`.env` の `INPUT_SIZE=320` にする。小さい物体は苦手になる。
