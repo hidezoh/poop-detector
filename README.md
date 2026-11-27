@@ -125,8 +125,11 @@ pip install -e ".[server]"
 python training/export_onnx.py          # モデルがまだなければ
 cp .env.example .env                    # LINE / FCM と SERVER_API_TOKEN を設定
 openssl rand -hex 24                    # SERVER_API_TOKEN に使う値を作る
-poop-detector-server                    # http://0.0.0.0:8000 で起動 (--dry-run で通知なし)
+poop-detector-server                    # http://127.0.0.1:8000 で起動 (--dry-run で通知なし)
 ```
+
+既定ではこのマシンからしか接続できません (Cloudflare Tunnel はこのマシンから localhost に接続するので、これで動きます)。
+`SERVER_HOST=0.0.0.0` などで外から届くようにする場合は、`SERVER_API_TOKEN` を設定しないと起動しません。
 
 ### 2. HTTPS で公開する (Cloudflare Tunnel)
 
@@ -162,7 +165,8 @@ cloudflared tunnel --url http://localhost:8000
   対応端末では Wake Lock で画面の消灯を防ぎますが、端末の「自動ロック」もオフにしておくと確実です。
 - 充電しっぱなしになるので、バッテリーの膨張に注意 (充電上限 80% の設定があれば有効に)。
 - 複数台使うときはカメラ名を変えると、通知に `[garden]` のように表示され、クールダウンも別々に数えます。
-  ただし通知の連投を防ぐため、カメラをまたいで `NOTIFY_MIN_INTERVAL_SEC` (既定 60 秒) は次の通知を送りません。
+  ただし通知の連投を防ぐため、カメラをまたいで `NOTIFY_MIN_INTERVAL_SEC` (既定 60 秒) は次の通知を送りません
+  (保留されたカメラは、間隔が明けた直後に検出が続いていれば通知されます)。
 
 ### API
 

@@ -9,7 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 from poop_detector.config import Settings
 from poop_detector.detector import Detection
 from poop_detector.pipeline import DetectionPipeline
-from poop_detector.server import create_app, image_size, sanitize_camera_id
+from poop_detector.server import check_exposure, create_app, image_size, sanitize_camera_id
 from poop_detector.storage import ImageStorage
 
 
@@ -180,6 +180,39 @@ def test_serves_pwa(tmp_path):
     client, _ = make_client(tmp_path, web_dir=web)
     assert "Poop Camera" in client.get("/").text
     assert client.get("/api/health").status_code == 200  # API がマウントに食われない
+
+
+@pytest.mark.parametrize(("host", "token", "ok"), [
+    ("127.0.0.1", None, True),
+    ("localhost", None, True),
+    ("::1", None, True),
+    ("0.0.0.0", None, False),
+    ("192.168.1.10", None, False),
+    ("0.0.0.0", "s3cret", True),
+])
+def test_check_exposure(host, token, ok):
+    settings = Settings(_env_file=None, server_api_token=token)
+    if ok:
+        check_exposure(host, settings)
+    else:
+        with pytest.raises(SystemExit, match="SERVER_API_TOKEN"):
+            check_exposure(host, settings)
+
+
+def test_empty_token_env_means_unset(monkeypatch):
+    """`SERVER_API_TOKEN=` (空) は未設定扱い。空のまま外部公開できない。"""
+    monkeypatch.setenv("SERVER_API_TOKEN", "")
+    settings = Settings(_env_file=None)
+    assert settings.server_api_token is None
+    with pytest.raises(SystemExit):
+        check_exposure("0.0.0.0", settings)
+
+
+def test_empty_bearer_is_rejected(tmp_path):
+    client, _ = make_client(tmp_path, token="s3cret")
+    r = client.post("/api/detect", files={"image": ("f.jpg", jpeg(), "image/jpeg")},
+                    headers={"Authorization": "Bearer "})
+    assert r.status_code == 401
 
 
 @pytest.mark.parametrize(("raw", "expected"), [

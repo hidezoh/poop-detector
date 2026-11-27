@@ -113,6 +113,23 @@ def test_pipeline_global_rate_limit_across_sources(tmp_path):
     assert len(notifier.sent) == 2
 
 
+def test_rate_limited_source_is_not_put_on_cooldown(tmp_path):
+    """全体の間隔で保留されたカメラは、クールダウンを消費せず間隔明けに通知される
+    (別のカメラ名で連投して本物のカメラの通知を長時間止める、ということができない)。"""
+    clock = Clock()
+    notifier = RecordingNotifier()
+    pipeline = DetectionPipeline(StubDetector(), [notifier], ImageStorage(tmp_path),
+                                 cooldown_sec=600, min_consecutive_hits=1, clock=clock,
+                                 notify_min_interval_sec=60)
+    frame = np.zeros((48, 64, 3), dtype=np.uint8)
+    assert pipeline.process(frame, "attacker").notified == {"dog"}
+    clock.t = 10
+    assert pipeline.process(frame, "garden").notified == set()   # 保留
+    clock.t = 61
+    assert pipeline.process(frame, "garden").notified == {"dog"}  # 600 秒待たずに通知
+    assert "[garden]" in notifier.sent[-1].message
+
+
 def test_pipeline_caps_number_of_sources(tmp_path):
     pipeline = DetectionPipeline(StubDetector(), [], ImageStorage(tmp_path),
                                  cooldown_sec=600, max_sources=3)

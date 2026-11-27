@@ -16,12 +16,13 @@ Cloudflare Tunnel 等で外部公開するなら必ず設定する。
 
 起動:
     pip install -e ".[server]"
-    poop-detector-server            # 既定は 0.0.0.0:8000
+    poop-detector-server            # 既定は 127.0.0.1:8000 (Cloudflare Tunnel から接続する)
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import re
 import secrets
@@ -197,6 +198,24 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
     return app
 
 
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_exposure(host: str, settings: Settings) -> None:
+    """トークンなしでループバック以外 (LAN・インターネット) に公開しようとしたら止める。"""
+    if not is_loopback(host) and settings.server_api_token is None:
+        raise SystemExit(
+            f"SERVER_HOST={host} で待ち受けるには SERVER_API_TOKEN の設定が必要です。\n"
+            "Cloudflare Tunnel を同じマシンで使うなら SERVER_HOST=127.0.0.1 のままにしてください。"
+        )
+
+
 def create_app_from_settings(settings: Settings | None = None, *, dry_run: bool = False) -> FastAPI:
     from poop_detector.main import build_detector, build_notifiers
     from poop_detector.storage import ImageStorage
@@ -231,8 +250,10 @@ def cli(argv: list[str] | None = None) -> None:
 
     s = get_settings()
     setup_logging(s)
+    host = args.host or s.server_host
+    check_exposure(host, s)
     app = create_app_from_settings(s, dry_run=args.dry_run)
-    uvicorn.run(app, host=args.host or s.server_host, port=args.port or s.server_port,
+    uvicorn.run(app, host=host, port=args.port or s.server_port,
                 proxy_headers=True, log_level=s.log_level.lower())
 
 

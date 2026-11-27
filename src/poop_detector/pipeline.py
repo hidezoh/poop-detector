@@ -33,21 +33,36 @@ class NotificationGate:
         self._hits: dict[str, int] = {}
         self._last_notified: dict[str, float] = {}
 
-    def update(self, labels: set[str]) -> set[str]:
-        """今回のフレームで検出したラベルを渡し、通知すべきラベルを返す。"""
+    def ready(self, labels: set[str]) -> set[str]:
+        """今回のフレームで検出したラベルを渡し、通知してよいラベルを返す (1 フレーム 1 回呼ぶ)。
+
+        クールダウンの記録はしない。実際に通知したら commit() を呼ぶこと
+        (ほかの理由で送らなかったときにクールダウンだけ進むのを防ぐ)。
+        """
         now = self.clock()
         for label in list(self._hits):
             if label not in labels:
                 self._hits[label] = 0  # 途切れたらリセット
-        to_notify: set[str] = set()
+        eligible: set[str] = set()
         for label in labels:
             self._hits[label] = self._hits.get(label, 0) + 1
             if self._hits[label] < self.min_hits:
                 continue
             last = self._last_notified.get(label)
             if last is None or now - last >= self.cooldown_sec:
-                self._last_notified[label] = now
-                to_notify.add(label)
+                eligible.add(label)
+        return eligible
+
+    def commit(self, labels: set[str]) -> None:
+        """通知したラベルのクールダウンを開始する。"""
+        now = self.clock()
+        for label in labels:
+            self._last_notified[label] = now
+
+    def update(self, labels: set[str]) -> set[str]:
+        """ready() と commit() をまとめて行う (必ず通知する場合用)。"""
+        to_notify = self.ready(labels)
+        self.commit(to_notify)
         return to_notify
 
 
@@ -120,13 +135,16 @@ class DetectionPipeline:
             logger.debug("[%s] 検出: %s", source, detections)
 
         with self._lock:
-            to_notify = self.gate_for(source).update({d.label for d in detections})
+            gate = self.gate_for(source)
+            to_notify = gate.ready({d.label for d in detections})
             if not to_notify:
                 return FrameResult(detections, inference_ms=inference_ms)
             if self._globally_rate_limited():
-                logger.warning("[%s] 全体の通知間隔 (%.0fs) 内のため通知を抑止: %s",
+                # このカメラのクールダウンは進めない (間隔が明けたら次のフレームで通知される)
+                logger.warning("[%s] 全体の通知間隔 (%.0fs) 内のため通知を保留: %s",
                                source, self.notify_min_interval_sec, sorted(to_notify))
                 return FrameResult(detections, inference_ms=inference_ms)
+            gate.commit(to_notify)
             self._last_notified_at = self.clock()
             base = format_notification(detections, to_notify,
                                        None if source == "default" else source)
