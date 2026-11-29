@@ -8,6 +8,34 @@
   - 画像はリポジトリに含めていません (`training/dataset/` は `.gitignore` 済み)。
 - 学習した重み (`poop.onnx`) も、この CC BY 4.0 の表示と、ベースの YOLOv8 の AGPL-3.0 の両方の対象です。
 
+## 学習結果 (2026-11-29)
+
+上記のデータセットで、YOLOv8n を Apple M3 の CPU で 50 エポック (約 2 時間) 学習しました。
+
+```bash
+python training/train.py --data "training/dataset/Dog Poop.v2i.yolov8/data.yaml" \
+    --epochs 50 --device cpu
+python training/export_onnx.py --weights training/runs/poop/weights/best.pt --output poop.onnx
+```
+
+| 検証データ (184 枚、元写真単位で分割) | mAP50 | mAP50-95 |
+|---|---|---|
+| 全体 | 0.995 | 0.861 |
+| Poop | 0.990 | 0.821 |
+| Home | 1.000 | 0.901 |
+
+検証データは学習データと同じ部屋・同じ撮影条件なので、**実際の使用時はこれより低くなります**。
+学習に使っていない Wikimedia Commons の犬のフンの写真 (屋外・路上が中心) 8 枚では 5 枚で検出でき、
+フンのないバスの写真での誤検出はありませんでした。室内で使うなら、設置場所で撮った写真で
+必ず確認し、足りなければその写真を足して再学習してください。
+
+使い方 (`.env`)。`Home` は通知の対象にしません。
+
+```dotenv
+MODEL_PATH=src/poop_detector/models/poop.onnx
+TARGET_CLASSES=["Poop"]
+```
+
 ## 学習データの扱い (元写真単位の分割)
 
 Roboflow の拡張コピー (`xxx.rf.<hash>.jpg`) は、同じ元写真から作られた別画像です。
