@@ -129,3 +129,6 @@ input, select {
   color: var(--text);
   font-size: 16px; /* iOS のズーム防止 */
 }
+
+#credits { margin-top: 8px; font-size: 12px; line-height: 1.6; color: var(--muted); text-align: center; }
+#credits a { color: var(--muted); }

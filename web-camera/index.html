@@ -40,6 +40,15 @@
       <input id="upload" type="file" accept="image/*" hidden>
     </label>
 
+    <!-- AGPL-3.0 第 13 条: ネットワーク経由の利用者にソースコードの入手先を示す。
+         改変版を公開するときは、href を改変版のソースの場所に変える -->
+    <footer id="credits">
+      <a href="https://github.com/hidezoh/poop-detector" target="_blank" rel="noopener">ソースコード</a> (AGPL-3.0) ·
+      <a href="https://github.com/hidezoh/poop-detector/blob/main/NOTICE.md" target="_blank" rel="noopener">ライセンスとクレジット</a><br>
+      検出モデル: YOLOv8 (Ultralytics, AGPL-3.0) /
+      学習データ: Dog Poop by cj-capstone (Roboflow Universe, CC BY 4.0)
+    </footer>
+
     <!-- 設定 (localStorage に保存) -->
     <dialog id="settings">
       <form method="dialog" id="settingsForm">
