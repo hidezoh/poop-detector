@@ -1,5 +1,19 @@
 # モデル学習手順
 
+## 学習データのクレジット
+
+- データセット: **Dog Poop** (Roboflow Universe, workspace `cj-capstone`, project `dog-poop-13vwg`, version 2)
+  - https://universe.roboflow.com/cj-capstone/dog-poop-13vwg
+  - ライセンス: **CC BY 4.0**（再配布・改変・商用利用が可能。作者名とライセンスの表示が必要）
+  - 画像はリポジトリに含めていません (`training/dataset/` は `.gitignore` 済み)。
+- 学習した重み (`poop.onnx`) も、この CC BY 4.0 の表示と、ベースの YOLOv8 の AGPL-3.0 の両方の対象です。
+
+## 学習データの扱い (元写真単位の分割)
+
+Roboflow の拡張コピー (`xxx.rf.<hash>.jpg`) は、同じ元写真から作られた別画像です。
+学習と検証に画像単位でランダムに分けると、同じ写真が両方に入って精度が過大に出るため、
+`train.py` は**元写真の名前ごとにまとめて**検証用 (15%) に分けます。検証用データがないデータセットでも動きます。
+
 COCO には「犬のフン」のクラスがないため、初期状態では `dog` クラスで代用しています。
 本番運用では、自分で集めた画像で YOLOv8n をファインチューニングして `poop` クラスを検出させます。
 

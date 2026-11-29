@@ -29,6 +29,51 @@ SPLIT_DIRS = {
 }
 
 
+def original_name(image_name: str) -> str:
+    """Roboflow の拡張コピー (xxx.rf.<hash>.jpg) から元の写真の名前を取り出す。"""
+    return image_name.split(".rf.")[0]
+
+
+def group_split(train_dir: Path, out_dir: Path, val_fraction: float = 0.15,
+                seed: int = 0) -> tuple[Path, Path]:
+    """train フォルダを、元写真ごとにまとめて train / val に分けてコピーする。
+
+    拡張コピーを画像単位でランダムに分けると、同じ元写真が学習と検証の両方に入り、
+    検証の精度が実際より高く出てしまう。元写真単位で分けてこれを防ぐ。
+    """
+    import random
+    import shutil
+
+    images = sorted((train_dir / "images").iterdir())
+    groups: dict[str, list[Path]] = {}
+    for img in images:
+        groups.setdefault(original_name(img.name), []).append(img)
+
+    names = sorted(groups)
+    random.Random(seed).shuffle(names)
+    target = int(len(images) * val_fraction)
+    val_names: set[str] = set()
+    count = 0
+    for name in names:
+        if count >= target:
+            break
+        val_names.add(name)
+        count += len(groups[name])
+
+    for split in ("train", "val"):
+        (out_dir / split / "images").mkdir(parents=True, exist_ok=True)
+        (out_dir / split / "labels").mkdir(parents=True, exist_ok=True)
+    for name, imgs in groups.items():
+        split = "val" if name in val_names else "train"
+        for img in imgs:
+            label = train_dir / "labels" / (img.stem + ".txt")
+            shutil.copy2(img, out_dir / split / "images" / img.name)
+            if label.exists():
+                shutil.copy2(label, out_dir / split / "labels" / label.name)
+    print(f"元写真 {len(groups)} 枚を分割: train {len(images) - count} / val {count} 画像")
+    return out_dir / "train", out_dir / "val"
+
+
 def prepare_data_yaml(data_yaml: Path, out_dir: Path) -> Path:
     """data.yaml の画像フォルダを data.yaml 基準の絶対パスに直したコピーを作る。
 
@@ -55,13 +100,19 @@ def prepare_data_yaml(data_yaml: Path, out_dir: Path) -> Path:
             found = next(((root / c).resolve() for c in candidates if (root / c).is_dir()), None)
         if found is not None:
             cfg[key] = str(found)
-        elif key in ("train", "val"):
-            raise FileNotFoundError(f"{key} の画像フォルダが見つかりません ({data_yaml})")
+        elif key == "train":
+            raise FileNotFoundError(f"train の画像フォルダが見つかりません ({data_yaml})")
         else:
             cfg.pop(key, None)
     cfg.pop("path", None)
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    # 検証用データが無ければ、train から元写真単位で切り出す
+    if "val" not in cfg:
+        train_dir = Path(cfg["train"]).parent
+        train_split, val_split = group_split(train_dir, out_dir / "split")
+        cfg["train"] = str(train_split / "images")
+        cfg["val"] = str(val_split / "images")
     fixed = out_dir / "data.resolved.yaml"
     fixed.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
     return fixed
@@ -114,7 +165,8 @@ def main() -> None:
         hsv_h=0.015, hsv_s=0.6, hsv_v=0.5,
         degrees=10.0, flipud=0.5, fliplr=0.5,
     )
-    metrics = model.val(data=str(data))
+    metrics = model.val(data=str(data), project=str(HERE / "runs"),
+                        name=f"{args.name}-val", exist_ok=True)
     print(f"mAP50: {metrics.box.map50:.3f}  mAP50-95: {metrics.box.map:.3f}")
 
 
