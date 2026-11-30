@@ -67,6 +67,36 @@ async function releaseDetector() {
   } catch { /* 読み込みに失敗していた */ }
 }
 
+async function fetchModelInfo() {
+  const res = await fetch(NAMES_URL);
+  if (!res.ok) throw new Error(`vendor/model.json がありません (${res.status})`);
+  return res.json();
+}
+
+/**
+ * 検出サーバーがあるかを確かめて serverless を決める (読み込み時と、監視・画像の検出を始めるたび)。
+ * 一度つながらなかっただけで、そのあとずっとブラウザ内の検出 (LINE / FCM に通知しない) に
+ * ならないように、毎回確かめ直す。
+ * 戻り値: { health } サーバーあり / { model } サーバーなし・モデルあり / {} どちらもない
+ */
+async function probeServer() {
+  try {
+    const res = await fetch("api/health", { cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    const health = await res.json(); // 静的ホスティングが HTML を返したときはここで失敗する
+    serverless = false;
+    return { health };
+  } catch { /* 検出サーバーがない (静的ホスティングなど) */ }
+  try {
+    const model = await fetchModelInfo();
+    serverless = true;
+    return { model };
+  } catch {
+    serverless = false;
+    return {};
+  }
+}
+
 /** 検出したときの音 (ユーザー操作の中で AudioContext を作っておく必要がある)。 */
 function beep() {
   if (!audioCtx) return;
@@ -368,6 +398,7 @@ $("upload").addEventListener("change", async (ev) => {
   drawOverlay();
   setState("検出中…", "busy");
   try {
+    if (settings.transport !== "browser") await probeServer();
     if (useBrowser()) {
       const det = await getDetector();
       setState("検出中…", "busy");
@@ -403,6 +434,8 @@ async function start() {
   await video.play();
   audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
   audioCtx.resume?.();
+  // サーバーが戻っていれば、ブラウザ内ではなくサーバーで検出する (LINE / FCM に通知できる)
+  if (settings.transport !== "browser") await probeServer();
   running = true;
   stage.classList.add("running");
   toggleBtn.textContent = "監視を停止";
@@ -448,24 +481,24 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
-if (settings.transport === "browser") {
-  fetch(NAMES_URL).then((r) => r.json()).then((info) => {
-    $("metrics").textContent = `検出対象: ${(info.target_classes || info.names).join(", ")}`;
-  }).catch(() => setState("vendor/ にモデルがありません (scripts/prepare_web.py)", "error"));
-}
+const showTargets = (info) => {
+  $("metrics").textContent = `検出対象: ${(info.target_classes || info.names).join(", ") || "すべて"}`;
+};
 
-fetch("api/health")
-  .then((r) => r.json())
-  .then((h) => {
-    $("metrics").textContent = `検出対象: ${h.target_classes.join(", ") || "すべて"}`;
-    if (settings.transport !== "browser" && h.auth_required && !settings.token) setState("トークンを設定してください", "error");
-  })
-  .catch(() => {
-    if (settings.transport === "browser") return; // ブラウザ内で検出する設定ならサーバーは不要
-    // 検出サーバーがない (静的ホスティングなど)。モデルが置いてあればブラウザの中で検出する
-    fetch(NAMES_URL).then((r) => (r.ok ? r.json() : Promise.reject())).then((info) => {
-      serverless = true;
-      $("metrics").textContent = `検出対象: ${(info.target_classes || info.names).join(", ")}`;
+if (settings.transport === "browser") {
+  // ブラウザ内で検出する設定なら、サーバーは要らない
+  fetchModelInfo().then(showTargets)
+    .catch(() => setState("vendor/ にモデルがありません (scripts/prepare_web.py)", "error"));
+} else {
+  probeServer().then(({ health, model }) => {
+    if (health) {
+      showTargets(health);
+      if (health.auth_required && !settings.token) setState("トークンを設定してください", "error");
+    } else if (model) {
+      showTargets(model);
       setState("サーバーなし: このブラウザの中で検出します", "idle");
-    }).catch(() => setState("サーバーに接続できません", "error"));
+    } else {
+      setState("サーバーに接続できません", "error");
+    }
   });
+}
