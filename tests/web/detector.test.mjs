@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { Gate, letterboxInfo, nms, postprocess, rgbaToTensor } from "../../web-camera/detector.js";
+import {
+  BrowserDetector, Gate, letterboxInfo, nms, postprocess, rgbaToTensor,
+} from "../../web-camera/detector.js";
 
 const parity = JSON.parse(readFileSync(new URL("./fixtures/parity.json", import.meta.url)));
 
@@ -62,4 +64,50 @@ test("Gate: 途切れたら連続を数え直す", () => {
   gate.update([]);                                       // 途切れた
   assert.deepEqual(gate.update(["Poop"]), []);
   assert.deepEqual(gate.update(["Poop"]), ["Poop"]);
+});
+
+// BrowserDetector はブラウザ (canvas) が要るので、推論の順番だけを _detect の差し替えで確かめる
+function fakeDetector(steps) {
+  const det = Object.create(BrowserDetector.prototype);
+  det.idle = Promise.resolve();
+  det.active = 0;
+  det.maxActive = 0;
+  det._detect = async (n) => {
+    det.active++;
+    det.maxActive = Math.max(det.maxActive, det.active);
+    steps.push(`start ${n}`);
+    await new Promise((r) => setTimeout(r, 5));
+    steps.push(`end ${n}`);
+    det.active--;
+    if (n === "bad") throw new Error("推論に失敗");
+    return n;
+  };
+  return det;
+}
+
+test("BrowserDetector: 推論は受け付けた順に 1 つずつ行う", async () => {
+  const steps = [];
+  const det = fakeDetector(steps);
+  const results = await Promise.all([det.detect(1), det.detect(2), det.detect(3)]);
+  assert.deepEqual(results, [1, 2, 3]);
+  assert.equal(det.maxActive, 1);
+  assert.deepEqual(steps, ["start 1", "end 1", "start 2", "end 2", "start 3", "end 3"]);
+});
+
+test("BrowserDetector: 推論が失敗しても次の推論は行う", async () => {
+  const det = fakeDetector([]);
+  const bad = det.detect("bad");
+  const next = det.detect(2);
+  await assert.rejects(bad, /推論に失敗/);
+  assert.equal(await next, 2);
+});
+
+test("BrowserDetector: release() は受け付けた推論が終わってから解放する", async () => {
+  const det = fakeDetector([]);
+  let activeAtRelease = null;
+  det.session = { release: async () => { activeAtRelease = det.active; } };
+  const runs = [det.detect(1), det.detect(2)];
+  await det.release();
+  assert.equal(activeAtRelease, 0);
+  assert.deepEqual(await Promise.all(runs), [1, 2]);
 });

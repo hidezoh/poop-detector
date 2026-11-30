@@ -198,13 +198,17 @@ export class BrowserDetector {
     this.canvas.width = this.canvas.height = INPUT_SIZE;
     this.ctx = this.canvas.getContext("2d", { willReadFrequently: true });
     this.input = new Float32Array(3 * INPUT_SIZE * INPUT_SIZE);
-    this.idle = Promise.resolve(); // 実行中の推論がすべて終わると解決する (release() が待つ)
+    this.idle = Promise.resolve(); // 受け付けた推論がすべて終わると解決する
   }
 
-  /** source (video / img / canvas) の 1 枚を検出する。box は source の座標。 */
+  /**
+   * source (video / img / canvas) の 1 枚を検出する。box は source の座標。
+   * 入力のバッファ (this.input) とセッションを共有しているので、推論は受け付けた順に 1 つずつ行う
+   * (監視の停止・再開や画像の検出が、実行中の推論と重なっても混ざらないように)。
+   */
   detect(source, sw, sh) {
-    const run = this._detect(source, sw, sh);
-    this.idle = this.idle.then(() => run).then(() => {}, () => {});
+    const run = this.idle.then(() => this._detect(source, sw, sh));
+    this.idle = run.then(() => {}, () => {}); // 失敗しても次の推論は行う
     return run;
   }
 
