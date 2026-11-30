@@ -70,24 +70,6 @@ Cloudflare Workers の静的アセット `poop-camera` に、PR #2 の時点 (d8
 2. `.env` の `MODEL_PATH` を `src/poopcam/models/...` に直す
 3. `./scripts/install_on_pi.sh` をもう一度実行する (`poopcam.service` が入る)
 
-## ローカルのディレクトリ名を変える
-
-`scripts/rename_project_dir.sh` が、手順をまとめて行います。**Claude のセッションと、このプロジェクトの Orca のターミナル、dev サーバを閉じてから、Orca の外のターミナルで実行してください。**
-
-```bash
-cd ~
-~/development/poop-detector/scripts/rename_project_dir.sh --dry-run   # まず、やることと確認の結果だけを見る
-~/development/poop-detector/scripts/rename_project_dir.sh             # 実行 (確認を聞く)
-```
-
-- **Orca の手順**: Orca の CLI には、プロジェクトの削除コマンドがない (`orca repo` は `list / add / show / set / hide / unhide`)。そのため、旧プロジェクトを `orca repo hide` で隠し、名前を変えたあとに `orca repo add --path` で登録し直す。`orca worktree rm` は、チェックアウトをディスクから消すおそれがあるので使わない。
-- **ディレクトリ名を変えると壊れるもの**: `.venv` (中の `poopcam` コマンドの shebang と、editable install の `.pth` に絶対パスが入っている)。Claude の履歴 (`~/.claude/projects/` と、Orca のプロファイルの `projects/` に、パスをキーにして置かれている)。スクリプトは `.venv` を作り直し、履歴を新しいキーへ移す。リポジトリのファイルには、旧パスを書いた箇所はない。
-- **`.venv` の追加の依存 (extras)**: 作り直す前の `.venv` に何が入っているかを調べて、同じものを入れ直す (`dev` は常に入れる)。`.[dev]` だけを入れ直すと、`training` (ultralytics・onnx) や `world` (open-clip-torch) や `s3` (boto3) が消えるため。この環境では `dev,server,training,world` が検出される。`training` の入れ直しは、`uv` のキャッシュがなければ torch などのダウンロードが入るので時間がかかる。調べられないとき、または変えたいときは `--extras dev,training,s3` のように指定する (`--extras none` で何も入れない)。
-- **リンクした git worktree**: 旧ディレクトリの中にある worktree は、新しいパスを `git worktree repair` に渡さないと直らない (引数なしだと、成功を返すのに壊れたまま)。スクリプトは新しいパスを求めて渡し、直したあとに開けるかを確かめる。この環境には、リンクした worktree はない。
-- **引き継がれないもの**: Orca の作業カード (状態・コメント・リンクした PR)。Claude に出した許可 (`~/.claude.json` の `projects`)。
-- 途中で止まったら、原因を直して同じコマンドをもう一度実行すると、続きから進む。やめて元に戻す手順は、止まったときに表示される。
-- 改名が済んだら、スクリプトは消してよい。
-
 ## 作業の進め方と環境 (AI エージェント向け)
 
 - コメント・ドキュメント・コミットメッセージ・PR は日本語。コミットは `種別: 要約` の形式で、目的ごとに分ける。`main` へ直接 push しない。
