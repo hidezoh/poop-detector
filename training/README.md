@@ -90,6 +90,10 @@ names:
 
 画像・ラベルは `.gitignore` 済みです (`data.yaml` だけコミットできます)。
 
+`train` / `val` には、フォルダのほかに画像の一覧ファイル (`train: train.txt`) や、それらのリスト
+(`train: [images/a, images/b]`) も書けます (ultralytics と同じ)。`val` を書かないときは、`train` の
+フォルダから元写真単位で検証用 (15%) を切り出します (`train` がフォルダのときだけ)。
+
 ## 4. 学習
 
 ```bash

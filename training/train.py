@@ -91,11 +91,26 @@ def group_split(image_dir: Path, out_dir: Path, val_fraction: float = 0.15,
     return out_dir / "train", out_dir / "val"
 
 
+def resolve_split_entry(value: str, base: Path, root: Path) -> Path | None:
+    """data.yaml の 1 つの指定 (画像フォルダか、画像の一覧を書いた .txt) を実在するパスにする。
+
+    見つからなければ None。
+    """
+    for cand in (base / value, root / value, root / Path(value).name,
+                 root / value.replace("../", "")):
+        cand = cand.resolve()
+        if cand.is_dir() or cand.is_file():
+            return cand
+    return None
+
+
 def prepare_data_yaml(data_yaml: Path, out_dir: Path) -> Path:
-    """data.yaml の画像フォルダを data.yaml 基準の絶対パスに直したコピーを作る。
+    """data.yaml の画像の指定を、data.yaml 基準の絶対パスに直したコピーを作る。
 
     Roboflow の data.yaml は `train: ../train/images` のように 1 つ上を指していることが多く、
     置き場所によっては見つからない。実在するフォルダを探して絶対パスで書き直す。
+    ultralytics と同じく、画像フォルダのほか、画像の一覧ファイル (train.txt など) と
+    それらのリストも指定できる。見つかった指定は、別のフォルダで置き換えない。
     """
     data_yaml = data_yaml.resolve()
     root = data_yaml.parent
@@ -106,14 +121,19 @@ def prepare_data_yaml(data_yaml: Path, out_dir: Path) -> Path:
 
     for key, candidates in SPLIT_DIRS.items():
         value = cfg.get(key)
-        found: Path | None = None
-        if isinstance(value, str):
-            for cand in (base / value, root / value, root / Path(value).name,
-                         root / value.replace("../", "")):
-                if cand.resolve().is_dir():
-                    found = cand.resolve()
-                    break
+        if isinstance(value, list):
+            # 複数の指定は書いたとおりに使う (1 つでも見つからなければ止める)
+            resolved: list[str] = []
+            for item in value:
+                entry = resolve_split_entry(str(item), base, root)
+                if entry is None:
+                    raise FileNotFoundError(f"{key} の {item} が見つかりません ({data_yaml})")
+                resolved.append(str(entry))
+            cfg[key] = resolved
+            continue
+        found = resolve_split_entry(value, base, root) if isinstance(value, str) else None
         if found is None:
+            # 指定がないか見つからない: Roboflow などでよくある置き場所のフォルダを探す
             found = next(((root / c).resolve() for c in candidates if (root / c).is_dir()), None)
         if found is not None:
             cfg[key] = str(found)
@@ -126,6 +146,11 @@ def prepare_data_yaml(data_yaml: Path, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     # 検証用データが無ければ、train から元写真単位で切り出す
     if "val" not in cfg:
+        if isinstance(cfg["train"], list) or not Path(cfg["train"]).is_dir():
+            raise ValueError(
+                "検証用データ (val) がありません。train が画像の一覧ファイルやリストのときは、"
+                f"val も指定してください ({data_yaml})"
+            )
         train_split, val_split = group_split(Path(cfg["train"]), out_dir / "split")
         cfg["train"] = str(train_split / "images")
         cfg["val"] = str(val_split / "images")
