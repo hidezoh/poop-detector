@@ -229,6 +229,7 @@ python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web と
 pip install -e ".[dev]"     # server の依存も入る
 pytest
 ruff check .
+node --test tests/web/detector.test.mjs   # ブラウザ内検出の後処理 (Node 22 で確認)
 ```
 
 ## ディレクトリ構成

@@ -1,6 +1,6 @@
 """web-camera/detector.js の後処理が Python 版 (src/poop_detector/detector.py) と同じ結果になるかを
 確かめるための固定データを作る。detector.py の処理を変えたら、これを再実行して
-node --test tests/web で JS 側も合わせる。
+node --test tests/web/detector.test.mjs で JS 側も合わせる。
 
     python tests/web/make_parity_fixture.py
 """

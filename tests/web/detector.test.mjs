@@ -1,4 +1,4 @@
-// web-camera/detector.js の純粋な関数のテスト。実行: node --test tests/web
+// web-camera/detector.js の純粋な関数のテスト。実行: node --test tests/web/detector.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
