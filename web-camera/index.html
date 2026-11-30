@@ -61,8 +61,16 @@
         </label>
         <label>送信方法
           <select name="transport">
-            <option value="ws">WebSocket (おすすめ)</option>
-            <option value="http">HTTP POST</option>
+            <option value="ws">WebSocket (サーバーで検出)</option>
+            <option value="http">HTTP POST (サーバーで検出)</option>
+            <option value="browser">このブラウザの中で検出 (サーバー不要)</option>
+          </select>
+        </label>
+        <label>ブラウザ内検出の実行環境
+          <select name="backend">
+            <option value="auto">自動 (GPU があれば GPU)</option>
+            <option value="wasm">WebAssembly (CPU)</option>
+            <option value="webgpu">WebGPU (GPU)</option>
           </select>
         </label>
         <label>送信画像の長辺 (px)
