@@ -42,8 +42,8 @@ ls /dev/video*
 
 ```bash
 sudo apt install -y git
-git clone git@github.com:hidezoh/poop-detector.git ~/poop-detector
-cd ~/poop-detector
+git clone git@github.com:hidezoh/poopcam.git ~/poopcam
+cd ~/poopcam
 ./scripts/install_on_pi.sh
 ```
 
@@ -62,27 +62,27 @@ private リポジトリなので、ラズパイ上で `ssh-keygen` した公開�
 PC で `python training/export_onnx.py` を実行し、できた ONNX をコピー:
 
 ```bash
-scp src/poop_detector/models/yolov8n.onnx pi@raspberrypi.local:~/poop-detector/src/poop_detector/models/
+scp src/poopcam/models/yolov8n.onnx pi@raspberrypi.local:~/poopcam/src/poopcam/models/
 ```
 
 ## 6. 設定
 
 ```bash
-nano ~/poop-detector/.env
+nano ~/poopcam/.env
 ```
 
 - カメラモジュールなら `CAMERA_BACKEND=picamera2`
 - LINE / FCM の認証情報 (README の「通知先を設定」)
-- FCM のサービスアカウント JSON は `~/poop-detector/secrets/` に置く
+- FCM のサービスアカウント JSON は `~/poopcam/secrets/` に置く
 
 ```bash
-scp firebase-service-account.json pi@raspberrypi.local:~/poop-detector/secrets/
+scp firebase-service-account.json pi@raspberrypi.local:~/poopcam/secrets/
 ```
 
 ## 7. 動作確認
 
 ```bash
-cd ~/poop-detector
+cd ~/poopcam
 ./scripts/run_detector.sh --dry-run          # Ctrl+C で止める
 # 犬の写真で通知まで確認
 ./scripts/run_detector.sh --image dog.jpg --once
@@ -91,12 +91,12 @@ cd ~/poop-detector
 ## 8. 常駐させる
 
 ```bash
-sudo systemctl start poop-detector
-systemctl status poop-detector
-journalctl -u poop-detector -f
+sudo systemctl start poopcam
+systemctl status poopcam
+journalctl -u poopcam -f
 ```
 
-再起動後も自動で起動します。設定を変えたら `sudo systemctl restart poop-detector` 。
+再起動後も自動で起動します。設定を変えたら `sudo systemctl restart poopcam` 。
 
 ## トラブルシューティング
 

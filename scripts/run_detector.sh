@@ -11,4 +11,4 @@ if [[ ! -x .venv/bin/python ]]; then
   exit 1
 fi
 
-exec .venv/bin/python -m poop_detector.main "$@"
+exec .venv/bin/python -m poopcam.main "$@"

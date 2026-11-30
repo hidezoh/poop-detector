@@ -10,7 +10,7 @@
 | Dog Poop (version 2) | Roboflow Universe, workspace `cj-capstone`, project `dog-poop-13vwg` https://universe.roboflow.com/cj-capstone/dog-poop-13vwg | CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ |
 
 画像そのものはリポジトリに含めていません。学習した重み
-(`src/poop_detector/models/poop.onnx`、YOLOv8n を上のデータでファインチューニングしたもの) は
+(`src/poopcam/models/poop.onnx`、YOLOv8n を上のデータでファインチューニングしたもの) は
 リポジトリに含めています。重みを再配布する場合は、この表示 (作者・出典・ライセンス) を付けてください。
 重みには学習による改変が含まれます。再現手順は [training/README.md](training/README.md) にあります。
 

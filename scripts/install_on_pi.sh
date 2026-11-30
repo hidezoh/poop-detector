@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ラズパイ (Raspberry Pi OS Bookworm 64bit) へのインストールスクリプト。
 # リポジトリを clone したディレクトリで実行する:
-#   cd ~/poop-detector && ./scripts/install_on_pi.sh
+#   cd ~/poopcam && ./scripts/install_on_pi.sh
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_USER="$(id -un)"
-SERVICE_NAME="poop-detector"
+SERVICE_NAME="poopcam"
 
 echo "==> インストール先: ${APP_DIR} (ユーザー: ${APP_USER})"
 
@@ -33,9 +33,9 @@ fi
 mkdir -p "${APP_DIR}/secrets" && chmod 700 "${APP_DIR}/secrets"
 
 echo "==> モデル確認"
-if ! ls "${APP_DIR}"/src/poop_detector/models/*.onnx >/dev/null 2>&1; then
+if ! ls "${APP_DIR}"/src/poopcam/models/*.onnx >/dev/null 2>&1; then
   echo "   [注意] ONNX モデルがありません。PC で training/export_onnx.py を実行し、"
-  echo "          src/poop_detector/models/ にコピーしてください。"
+  echo "          src/poopcam/models/ にコピーしてください。"
 fi
 
 echo "==> systemd サービス登録"

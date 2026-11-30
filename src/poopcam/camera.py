@@ -12,7 +12,7 @@ from typing import Protocol
 import cv2
 import numpy as np
 
-from poop_detector.config import Settings
+from poopcam.config import Settings
 
 logger = logging.getLogger(__name__)
 

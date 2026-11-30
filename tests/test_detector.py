@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from poop_detector.detector import COCO_CLASSES, Detector, letterbox, nms
+from poopcam.detector import COCO_CLASSES, Detector, letterbox, nms
 
 DOG = COCO_CLASSES.index("dog")
 CAT = COCO_CLASSES.index("cat")

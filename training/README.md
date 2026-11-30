@@ -32,7 +32,7 @@ python training/export_onnx.py --weights training/runs/poop/weights/best.pt --ou
 使い方 (`.env`)。`Home` は通知の対象にしません。
 
 ```dotenv
-MODEL_PATH=src/poop_detector/models/poop.onnx
+MODEL_PATH=src/poopcam/models/poop.onnx
 TARGET_CLASSES=["Poop"]
 ```
 
@@ -106,19 +106,19 @@ python training/train.py --data training/dataset/data.yaml --epochs 100 --imgsz 
 
 ```bash
 python training/export_onnx.py --weights training/runs/poop/weights/best.pt --output poop.onnx
-scp src/poop_detector/models/poop.onnx pi@raspberrypi.local:~/poop-detector/src/poop_detector/models/
+scp src/poopcam/models/poop.onnx pi@raspberrypi.local:~/poopcam/src/poopcam/models/
 ```
 
 ラズパイの `.env` を変更してサービスを再起動します。`TARGET_CLASSES` は `data.yaml` の `names` と
 同じ綴りにします (大文字・小文字も区別。上の例の `data.yaml` なら `poop`、Roboflow の Dog Poop なら `Poop`)。
 
 ```dotenv
-MODEL_PATH=src/poop_detector/models/poop.onnx
+MODEL_PATH=src/poopcam/models/poop.onnx
 TARGET_CLASSES=["poop"]
 ```
 
 ```bash
-sudo systemctl restart poop-detector
+sudo systemctl restart poopcam
 ```
 
 ## 参考: YOLO-World (学習なし) は犬のフンには使えなかった

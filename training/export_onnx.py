@@ -1,4 +1,4 @@
-"""YOLOv8 / YOLO-World の重み (.pt) を ONNX にエクスポートして src/poop_detector/models/ に置く。
+"""YOLOv8 / YOLO-World の重み (.pt) を ONNX にエクスポートして src/poopcam/models/ に置く。
 
 初期セットアップ (COCO 学習済みの yolov8n を使い "dog" で代用する場合):
     python training/export_onnx.py              # yolov8n.pt を自動ダウンロードして変換
@@ -10,7 +10,7 @@ YOLO-World (学習なしで、文字で指定したクラスを検出する):
     pip install -e ".[world]"
     python training/export_onnx.py --weights yolov8s-worldv2.pt \
         --classes "dog poop" "dog feces" --output poop-world.onnx
-    # .env: MODEL_PATH=src/poop_detector/models/poop-world.onnx
+    # .env: MODEL_PATH=src/poopcam/models/poop-world.onnx
     #       TARGET_CLASSES=["dog poop","dog feces"]
   クラスは ONNX に焼き込まれるので、ラズパイ側に CLIP は不要。出力形式は YOLOv8 と同じ。
 
@@ -24,7 +24,7 @@ import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MODELS_DIR = ROOT / "src" / "poop_detector" / "models"
+MODELS_DIR = ROOT / "src" / "poopcam" / "models"
 
 
 def encode_classes_open_clip(classes: list[str], clip_weights: str | None = None):

@@ -4,11 +4,11 @@ import threading
 
 import numpy as np
 
-from poop_detector.config import Settings
-from poop_detector.detector import Detection
-from poop_detector.main import run
-from poop_detector.pipeline import DetectionPipeline, NotificationGate
-from poop_detector.storage import ImageStorage
+from poopcam.config import Settings
+from poopcam.detector import Detection
+from poopcam.main import run
+from poopcam.pipeline import DetectionPipeline, NotificationGate
+from poopcam.storage import ImageStorage
 
 
 class Clock:

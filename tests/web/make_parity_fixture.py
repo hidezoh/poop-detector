@@ -1,4 +1,4 @@
-"""web-camera/detector.js の後処理が Python 版 (src/poop_detector/detector.py) と同じ結果になるかを
+"""web-camera/detector.js の後処理が Python 版 (src/poopcam/detector.py) と同じ結果になるかを
 確かめるための固定データを作る。detector.py の処理を変えたら、これを再実行して
 node --test tests/web/detector.test.mjs で JS 側も合わせる。
 
@@ -14,7 +14,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "src"))
 
-from poop_detector.detector import Detector, letterbox  # noqa: E402
+from poopcam.detector import Detector, letterbox  # noqa: E402
 
 NAMES = ["Home", "Poop"]
 
@@ -69,7 +69,7 @@ if __name__ == "__main__":
         det = Detector(FakeSession(), class_names=NAMES,
                        target_classes=c["targets"])
         lb = c["letterbox"]
-        from poop_detector.detector import LetterboxInfo
+        from poopcam.detector import LetterboxInfo
         res = det.postprocess(out, LetterboxInfo(lb["scale"], lb["left"], lb["top"]),
                               (c["frame"][1], c["frame"][0], 3))
         c["expected"] = [

@@ -6,9 +6,9 @@
 検出〜通知の本体は pipeline.DetectionPipeline (スマホモードの server.py と共通)。
 
 使い方:
-    poop-detector                     # 常時監視
-    poop-detector --dry-run           # 通知を送らずログだけ
-    poop-detector --image dog.jpg --once --dry-run   # 画像 1 枚で動作確認
+    poopcam                     # 常時監視
+    poopcam --dry-run           # 通知を送らずログだけ
+    poopcam --image dog.jpg --once --dry-run   # 画像 1 枚で動作確認
 """
 
 from __future__ import annotations
@@ -19,24 +19,24 @@ import signal
 import threading
 import time
 
-from poop_detector.camera import Camera, ImageFileCamera, open_camera
-from poop_detector.config import Settings, get_settings
-from poop_detector.detector import Detector
-from poop_detector.notify import Notifier
-from poop_detector.pipeline import DetectionPipeline
-from poop_detector.storage import ImageStorage
+from poopcam.camera import Camera, ImageFileCamera, open_camera
+from poopcam.config import Settings, get_settings
+from poopcam.detector import Detector
+from poopcam.notify import Notifier
+from poopcam.pipeline import DetectionPipeline
+from poopcam.storage import ImageStorage
 
-logger = logging.getLogger("poop_detector")
+logger = logging.getLogger("poopcam")
 
 
 def build_notifiers(s: Settings) -> list[Notifier]:
     notifiers: list[Notifier] = []
     if s.line_enabled:
-        from poop_detector.notify.line import LineNotifier
+        from poopcam.notify.line import LineNotifier
 
         notifiers.append(LineNotifier(s.line_channel_access_token.get_secret_value(), s.line_to))
     if s.fcm_enabled:
-        from poop_detector.notify.fcm import FcmNotifier, service_account_token_provider
+        from poopcam.notify.fcm import FcmNotifier, service_account_token_provider
 
         notifiers.append(FcmNotifier(
             s.fcm_project_id,

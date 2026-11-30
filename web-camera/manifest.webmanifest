@@ -1,6 +1,6 @@
 {
-  "name": "Poop Camera - 犬のフン検出カメラ",
-  "short_name": "Poop Camera",
+  "name": "PoopCam - 犬のフン検出カメラ",
+  "short_name": "PoopCam",
   "description": "古いスマホをペットカメラにして、犬のフンを検出したら通知する",
   "start_url": "./",
   "scope": "./",

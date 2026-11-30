@@ -8,11 +8,11 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from poop_detector.config import Settings
-from poop_detector.detector import Detection
-from poop_detector.pipeline import DetectionPipeline
-from poop_detector.server import check_exposure, create_app, image_size, sanitize_camera_id
-from poop_detector.storage import ImageStorage
+from poopcam.config import Settings
+from poopcam.detector import Detection
+from poopcam.pipeline import DetectionPipeline
+from poopcam.server import check_exposure, create_app, image_size, sanitize_camera_id
+from poopcam.storage import ImageStorage
 
 
 class StubDetector:

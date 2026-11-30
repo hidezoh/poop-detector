@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     frame_height: int = 720
 
     # ---- 検出 ----
-    model_path: Path = Path("src/poop_detector/models/yolov8n.onnx")
+    model_path: Path = Path("src/poopcam/models/yolov8n.onnx")
     target_classes: list[str] = Field(default_factory=lambda: ["dog"])
     confidence_threshold: float = Field(0.5, ge=0.0, le=1.0)
     iou_threshold: float = Field(0.45, ge=0.0, le=1.0)
@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     storage_dir: Path = Path("captures")
     storage_max_files: int = 500
     s3_bucket: str | None = None
-    s3_prefix: str = "poop-detector/"
+    s3_prefix: str = "poopcam/"
     s3_url_expires_sec: int = 86400
     aws_region: str = "ap-northeast-1"
 

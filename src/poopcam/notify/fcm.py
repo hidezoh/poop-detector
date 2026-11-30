@@ -14,7 +14,7 @@ from typing import Any
 
 import requests
 
-from poop_detector.notify import Notification
+from poopcam.notify import Notification
 
 SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 SEND_URL = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
