@@ -26,7 +26,8 @@ const NAMES_URL = "vendor/model.json";
 let settings = loadSettings();
 let running = false;
 let starting = false;          // start() の途中 (カメラの許可待ちなど)
-let startId = 0;               // start() と stop() のたびに増やす。止められた start() の続きを止める
+// start()・stop()・画像の検出のたびに増やす。待つ間に番号が変わった処理は、続きや結果の表示をやめる
+let startId = 0;
 let stream = null;
 let timer = null;
 let inFlight = false;          // 前の結果が返るまで次を送らない (回線・サーバーの詰まり防止)
@@ -250,6 +251,7 @@ function captureJpeg(source = video, sw = video.videoWidth, sh = video.videoHeig
   return new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.85));
 }
 
+/** 画像を送って検出結果を返す。表示は呼び出し側が、その監視・画像の検出が続いているか確かめてから行う。 */
 async function sendHttp(blob, { notify = true } = {}) {
   const body = new FormData();
   body.append("image", blob, "frame.jpg");
@@ -260,7 +262,8 @@ async function sendHttp(blob, { notify = true } = {}) {
   const res = await fetch("api/detect", { method: "POST", body, headers });
   if (res.status === 401) throw new Error("トークンが違います (設定を確認)");
   if (!res.ok) throw new Error(`サーバーエラー ${res.status}`);
-  showResult(await res.json(), performance.now() - started);
+  const result = await res.json();
+  return { result, elapsedMs: performance.now() - started };
 }
 
 let wsSentAt = 0;
@@ -313,19 +316,25 @@ async function tick() {
   if (!running) return;
   timer = setTimeout(tick, settings.interval * 1000);
   if (inFlight || !video.videoWidth) return;
+  // 推論や送信を待つ間に停止 (と再開) したら、その結果は捨てる。表示・音・通知の判定を変えず、
+  // inFlight も新しい監視のものなので触らない (stop() が解除し、再開後は新しい監視が使う)
+  const id = startId;
+  const current = () => running && id === startId;
   if (useBrowser()) {
     inFlight = true;
     try {
       const det = await getDetector();
+      if (!current()) return;
       const r = await det.detect(video, video.videoWidth, video.videoHeight);
+      if (!current()) return;
       Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
       r.notified = gate.update(r.detections.map((d) => d.label));
       setState(`監視中 (このブラウザの中 / ${r.backend})`, "ok");
       showResult(r, r.inference_ms);
     } catch (e) {
-      setState(`エラー: ${e.message}`, "error");
+      if (current()) setState(`エラー: ${e.message}`, "error");
     } finally {
-      inFlight = false;
+      if (id === startId) inFlight = false;
     }
     return;
   }
@@ -344,11 +353,14 @@ async function tick() {
       sock.send(data); // inFlight は onmessage で解除
     } else {
       setState("送信中…", "busy");
-      await sendHttp(blob);
+      const { result, elapsedMs } = await sendHttp(blob);
+      if (!current()) return;
       setState("監視中 (HTTP)", "ok");
+      showResult(result, elapsedMs);
       inFlight = false;
     }
   } catch (e) {
+    if (!current()) return;
     inFlight = false;
     setState(`エラー: ${e.message}`, "error");
   }
@@ -391,15 +403,20 @@ $("upload").addEventListener("change", async (ev) => {
   ev.target.value = ""; // 同じ画像をもう一度選べるように
   if (!file) return;
   if (running || starting) await stop();
+  // この画像の検出の番号。待つ間に監視を始めたり別の画像を選んだりしたら、この結果は表示しない
+  const id = ++startId;
+  const current = () => id === startId;
   hideStill();
   still.src = URL.createObjectURL(file);
   try {
     await still.decode();
   } catch {
+    if (!current()) return;
     setState("画像を読み込めません", "error");
     hideStill();
     return;
   }
+  if (!current()) return;
   showingStill = true;
   still.hidden = false;
   stage.classList.add("still");
@@ -408,19 +425,28 @@ $("upload").addEventListener("change", async (ev) => {
   setState("検出中…", "busy");
   try {
     if (settings.transport !== "browser") await probeServer();
+    if (!current()) return;
+    let r;
+    let elapsedMs;
     if (useBrowser()) {
       const det = await getDetector();
+      if (!current()) return;
       setState("検出中…", "busy");
-      const r = await det.detect(still, still.naturalWidth, still.naturalHeight);
-      showResult(Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" }), r.inference_ms);
+      r = await det.detect(still, still.naturalWidth, still.naturalHeight);
+      Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
+      elapsedMs = r.inference_ms;
     } else {
-      await sendHttp(await captureJpeg(still, still.naturalWidth, still.naturalHeight), { notify: false });
+      ({ result: r, elapsedMs } = await sendHttp(
+        await captureJpeg(still, still.naturalWidth, still.naturalHeight), { notify: false },
+      ));
     }
-    const n = lastResult.detections.length;
+    if (!current()) return;
+    showResult(r, elapsedMs);
+    const n = r.detections.length;
     setState(n ? `画像から ${n} 件検出しました (通知・音は出しません)` : "画像からは検出されませんでした", n ? "ok" : "idle");
     $("last").textContent = "";
   } catch (e) {
-    setState(`エラー: ${e.message}`, "error");
+    if (current()) setState(`エラー: ${e.message}`, "error");
   }
 });
 
