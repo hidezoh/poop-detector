@@ -1,5 +1,7 @@
 """server.py (スマホモード) のテスト。検出器はスタブ、通知は記録するだけ。"""
 
+import asyncio
+
 import cv2
 import numpy as np
 import pytest
@@ -102,6 +104,106 @@ def test_post_detect_requires_token(tmp_path):
                        headers={"Authorization": "Bearer wrong"}).status_code == 401
     ok = client.post("/api/detect", files=files, headers={"Authorization": "Bearer s3cret"})
     assert ok.status_code == 200
+
+
+def multipart_body(image: bytes, boundary: str = "testboundary") -> bytes:
+    return (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="image"; filename="f.jpg"\r\n'
+        "Content-Type: image/jpeg\r\n\r\n"
+    ).encode() + image + f"\r\n--{boundary}--\r\n".encode()
+
+
+MULTIPART_HEADERS = {"Content-Type": "multipart/form-data; boundary=testboundary"}
+
+
+class TrackedBody:
+    """本文を 64KB ずつ送り、どこまで読まれたかを記録する (Content-Length なし = chunked)。"""
+
+    def __init__(self, data: bytes, chunk: int = 64 * 1024):
+        self.data, self.chunk, self.sent = data, chunk, 0
+
+    def __iter__(self):
+        for i in range(0, len(self.data), self.chunk):
+            part = self.data[i:i + self.chunk]
+            self.sent += len(part)
+            yield part
+
+
+def test_unauthorized_upload_is_rejected_before_reading_body(tmp_path):
+    """トークンがなければ、本文 (multipart) を読む前に 401 を返す。"""
+    client, notifier = make_client(tmp_path, token="s3cret")
+    body = TrackedBody(multipart_body(b"x" * 1_000_000))
+    r = client.post("/api/detect", content=body, headers=MULTIPART_HEADERS)
+    assert r.status_code == 401
+    assert body.sent == 0
+    assert notifier.sent == []
+
+
+def post_in_chunks(app, data: bytes, chunk: int = 64 * 1024,
+                   content_length: bool = False) -> tuple[int, int]:
+    """ASGI アプリに本文を少しずつ渡して POST する (既定は Content-Length なし)。
+
+    TestClient は最初の receive() で本文を全部渡すので、途中で打ち切るかはこれで確かめる。
+    戻り値は (ステータス, アプリが受け取ったバイト数)。
+    """
+    pos = 0
+    messages = []
+
+    async def receive():
+        nonlocal pos
+        part = data[pos:pos + chunk]
+        pos += len(part)
+        return {"type": "http.request", "body": part, "more_body": pos < len(data)}
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": "/api/detect", "raw_path": b"/api/detect", "root_path": "",
+        "query_string": b"", "client": ("test", 1), "server": ("test", 80),
+        "headers": [(b"content-type", MULTIPART_HEADERS["Content-Type"].encode())],
+    }
+    if content_length:
+        scope["headers"].append((b"content-length", str(len(data)).encode()))
+    asyncio.run(app(scope, receive, send))
+    status = next(m["status"] for m in messages if m["type"] == "http.response.start")
+    return status, pos
+
+
+def test_large_content_length_is_rejected_before_reading_body(tmp_path):
+    client, notifier = make_client(tmp_path, max_upload_bytes=1000)
+    status, received = post_in_chunks(client.app, multipart_body(b"x" * 200_000),
+                                      content_length=True)
+    assert status == 413
+    assert received == 0
+    assert notifier.sent == []
+
+
+def test_chunked_body_is_cut_off_at_limit(tmp_path):
+    """Content-Length がない本文も、上限を超えた時点で読むのをやめて 413 を返す。"""
+    client, notifier = make_client(tmp_path, max_upload_bytes=1000)
+    status, received = post_in_chunks(client.app, multipart_body(b"x" * 1_000_000))
+    assert status == 413
+    assert received <= 1000 + 64 * 1024 + 64 * 1024  # 上限を 1 チャンク超えたところで止まる
+    assert notifier.sent == []
+
+
+def test_chunked_body_within_limit_is_accepted(tmp_path):
+    client, notifier = make_client(tmp_path)
+    status, _ = post_in_chunks(client.app, multipart_body(jpeg()), chunk=100)
+    assert status == 200
+    assert len(notifier.sent) == 1
+
+
+def test_new_api_paths_require_token_by_default(tmp_path):
+    """/api/ 以下は health 以外トークンが必要 (新しいエンドポイントの付け忘れを防ぐ)。"""
+    client, _ = make_client(tmp_path, token="s3cret")
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/anything").status_code == 401
+    auth = {"Authorization": "Bearer s3cret"}
+    assert client.get("/api/anything", headers=auth).status_code == 404
 
 
 def test_websocket_stream(tmp_path):

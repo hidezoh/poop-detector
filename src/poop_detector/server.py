@@ -26,6 +26,7 @@ import ipaddress
 import logging
 import re
 import secrets
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -43,7 +44,10 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from poop_detector.config import Settings, get_settings
 from poop_detector.pipeline import DetectionPipeline, FrameResult
@@ -53,12 +57,71 @@ logger = logging.getLogger(__name__)
 CAMERA_ID_RE = re.compile(r"[^\w\-]+")
 WS_AUTH_TIMEOUT_SEC = 10.0
 MAX_IMAGE_PIXELS = 4096 * 4096
+# トークンなしで使える API。ほかの /api/ は、本文を読む前にトークンを確かめる
+PUBLIC_API_PATHS = frozenset({"/api/health"})
+# multipart の区切りと camera_id などのフォーム項目の分 (画像そのものの上限は MAX_UPLOAD_BYTES)
+MULTIPART_OVERHEAD_BYTES = 64 * 1024
 
 
 def sanitize_camera_id(camera_id: str | None) -> str:
     """ファイル名やログに使うので英数字・_・- だけにする。"""
     cleaned = CAMERA_ID_RE.sub("", camera_id or "")[:32]
     return cleaned or "phone"
+
+
+def bearer_token(authorization: str | None) -> str | None:
+    """`Authorization: Bearer <token>` からトークンを取り出す。空なら None。"""
+    if not authorization:
+        return None
+    return authorization.removeprefix("Bearer ").strip() or None
+
+
+class RequestGuard:
+    """multipart の解析より前に、トークンと本文の大きさを確かめる ASGI ミドルウェア。
+
+    FastAPI は依存関係 (トークンの確認) より先に本文を最後まで受け取り、ファイルを一時領域に
+    書き出す。エンドポイントの中で確かめるのでは、トークンのない相手にも大きな本文を送らせてしまう。
+    - /api/ 以下 (PUBLIC_API_PATHS を除く) は、本文を読む前にトークンを確かめる。
+      新しく足した API も、既定でトークンが必要になる
+    - Content-Length が上限を超えていれば、本文を読まずに 413 を返す。
+      Content-Length がない (chunked) ときは、受け取った量が上限を超えた時点で打ち切る
+    """
+
+    def __init__(self, app: ASGIApp, *, max_body_bytes: int,
+                 authorized: Callable[[str | None], bool]) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+        self.authorized = authorized
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        path = scope["path"]
+        if (path.startswith("/api/") and path not in PUBLIC_API_PATHS
+                and not self.authorized(bearer_token(headers.get("authorization")))):
+            response = JSONResponse({"detail": "トークンが正しくありません"}, 401)
+            await response(scope, receive, send)
+            return
+        length = headers.get("content-length")
+        if length is not None and length.isdigit() and int(length) > self.max_body_bytes:
+            await JSONResponse({"detail": "リクエストが大きすぎます"}, 413)(scope, receive, send)
+            return
+
+        received = 0
+
+        async def receive_limited() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_body_bytes:
+                    # FastAPI は本文の解析中に出た HTTPException をそのまま返す (413 になる)
+                    raise HTTPException(413, "リクエストが大きすぎます")
+            return message
+
+        await self.app(scope, receive_limited, send)
 
 
 def image_size(data: bytes) -> tuple[int, int] | None:
@@ -129,9 +192,12 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
         return token is None or (given is not None and secrets.compare_digest(given, token))
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
-        given = authorization.removeprefix("Bearer ").strip() if authorization else None
-        if not token_ok(given):
+        # 本文を読む前の確認は RequestGuard が行う。ここはエンドポイントごとの明示と二重の確認
+        if not token_ok(bearer_token(authorization)):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "トークンが正しくありません")
+
+    app.add_middleware(RequestGuard, max_body_bytes=max_bytes + MULTIPART_OVERHEAD_BYTES,
+                       authorized=token_ok)
 
     async def process(data: bytes, camera_id: str, notify: bool = True) -> dict[str, Any]:
         frame = decode_image(data)
