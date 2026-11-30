@@ -6,7 +6,9 @@
 ## 今の状態 (2026-11-30 時点)
 
 - リポジトリは [hidezoh/poopcam](https://github.com/hidezoh/poopcam) です。旧名は poop-detector で、同じ日に改名しました (旧 URL は GitHub が転送します)。
-- マージ済み: #1 (スマホモード・学習済みモデル・AGPL-3.0)、#2 (ブラウザ内検出)、#3 (`data.yaml` の一覧ファイル対応)、#4 (poopcam に改名)、#5 と #6 (停止したあとに届いた推論・送信の結果を捨てる修正を `main` に入れる)。
+- マージ済み: #1 (スマホモード・学習済みモデル・AGPL-3.0)、#2 (ブラウザ内検出)、#3 (`data.yaml` の一覧ファイル対応)、#4 (poopcam に改名)、#5 と #6 (停止したあとに届いた推論・送信の結果を捨てる修正を `main` に入れる)、#7 (この引き継ぎメモ・競合調査・Cloudflare の公開手順)。
+- マージ済みのブランチは、リモートもローカルもすべて削除しました。残っているのは `main` だけです。
+- ローカルのディレクトリ名の変更 (poop-detector → poopcam) は済みました。そのときに使ったスクリプト `scripts/rename_project_dir.sh` は、一度きりの用途なので削除しました (Git の履歴には、6300ce5 と 6163061 に残っています)。
 - **#5 は、ベースが `main` ではなく `chore/rename-poopcam` でした。** #4 が `main` にマージされた 14 秒後に、そのブランチへマージされたため、修正が `main` に入らず、#6 (`chore/rename-poopcam` → `main`) で反映しました。積んだ PR は、前の PR をマージした直後にベースを `main` に替えてください。
 - Codex のレビューは、PR に `@codex review` とコメントすると頼めます。数分で、指摘 (インラインコメント) か「問題なし」が付きます。これまでは、指摘 → 修正 → 直した内容を説明するコメントと `@codex review`、の順で進めました。
 
@@ -32,19 +34,19 @@
 
 ## 公開しているもの
 
-Cloudflare Workers の静的アセット `poop-camera` に、PR #2 の時点 (d824f49) のブラウザ内検出版を公開しています。**改名前の版**なので、画面のソースコードのリンクは旧 URL です (転送されるので動きます)。`main` の最新 (`sw.js` は v9) で、公開し直してください。手順とやめ方は [deploy-cloudflare.md](deploy-cloudflare.md) です。
+Cloudflare Workers の静的アセット `poop-camera` に、2026-11-30 に `main` の 3a7900d (#7 のマージ。`sw.js` は v9) のブラウザ内検出版を公開し直しました。改名前の版 (PR #2 の d824f49) は置き換わり、画面のソースコードのリンクは新しい URL になっています。手順とやめ方は [deploy-cloudflare.md](deploy-cloudflare.md) です。
+
+公開し直したあとに確かめたこと: COOP / COEP のヘッダーが付く、wasm が `application/wasm` で返る、`api/health` が 404 になる、`model.json` が `Home` / `Poop` を返す。ブラウザ (Playwright) では、「サーバーなし: このブラウザの中で検出します」と出て、`crossOriginIsolated` が true で、キャッシュ名が `poop-camera-v9` で、検証データのフンの写真に `Poop 87%` の枠が付いた (推論 123 ms、WebGPU)。
 
 公開 URL にはアカウントのサブドメインが入るため、このメモには書いていません。Cloudflare の Workers 一覧で `poop-camera` を探してください。
 
 ## 次にやること (優先順)
 
-1. #7 (この文書とスクリプト) をマージする。そのあと、マージ済みのリモートブランチ (`feat/phone-camera`、`feat/browser-inference`、`fix/train-data-lists`、`fix/stale-results`、`chore/rename-poopcam`、`docs/handoff`) を消す。
-2. 公開中の Worker を、最新の `main` で公開し直す。
-3. 古いスマホで速さを測る。公開した URL を開き、「画像を選んで検出」か「監視を開始」を試すと、画面に推論の時間 (ms) が出る。
-4. (提案・未承認) 端末に応じた検出場所の切り替え。下の節を参照。
-5. CI (GitHub Actions で `pytest`、`ruff check .`、`node --test tests/web/detector.test.mjs`) は、まだない。
-6. 同梱モデルを既定にするかを決める。
-7. 屋外の精度を上げる。[ScatSpotter](https://arxiv.org/abs/2412.16473) (屋外の犬のフンの画像 9,000 枚以上、CC BY 4.0) を追加で学習する案がある。使うときは `NOTICE.md` にクレジットを足す。競合の調査は [competitors.md](competitors.md) です。
+1. 古いスマホで速さを測る。公開した URL を開き、「画像を選んで検出」か「監視を開始」を試すと、画面に推論の時間 (ms) が出る。
+2. (提案・未承認) 端末に応じた検出場所の切り替え。下の節を参照。
+3. CI (GitHub Actions で `pytest`、`ruff check .`、`node --test tests/web/detector.test.mjs`) は、まだない。
+4. 同梱モデルを既定にするかを決める。
+5. 屋外の精度を上げる。[ScatSpotter](https://arxiv.org/abs/2412.16473) (屋外の犬のフンの画像 9,000 枚以上、CC BY 4.0) を追加で学習する案がある。使うときは `NOTICE.md` にクレジットを足す。競合の調査は [competitors.md](competitors.md) です。
 
 ## 提案: 端末に応じて検出場所を切り替える (未承認・未着手)
 
@@ -69,24 +71,6 @@ Cloudflare Workers の静的アセット `poop-camera` に、PR #2 の時点 (d8
 1. `sudo systemctl disable --now poop-detector && sudo rm /etc/systemd/system/poop-detector.service`
 2. `.env` の `MODEL_PATH` を `src/poopcam/models/...` に直す
 3. `./scripts/install_on_pi.sh` をもう一度実行する (`poopcam.service` が入る)
-
-## ローカルのディレクトリ名を変える
-
-`scripts/rename_project_dir.sh` が、手順をまとめて行います。**Claude のセッションと、このプロジェクトの Orca のターミナル、dev サーバを閉じてから、Orca の外のターミナルで実行してください。**
-
-```bash
-cd ~
-~/development/poop-detector/scripts/rename_project_dir.sh --dry-run   # まず、やることと確認の結果だけを見る
-~/development/poop-detector/scripts/rename_project_dir.sh             # 実行 (確認を聞く)
-```
-
-- **Orca の手順**: Orca の CLI には、プロジェクトの削除コマンドがない (`orca repo` は `list / add / show / set / hide / unhide`)。そのため、旧プロジェクトを `orca repo hide` で隠し、名前を変えたあとに `orca repo add --path` で登録し直す。`orca worktree rm` は、チェックアウトをディスクから消すおそれがあるので使わない。
-- **ディレクトリ名を変えると壊れるもの**: `.venv` (中の `poopcam` コマンドの shebang と、editable install の `.pth` に絶対パスが入っている)。Claude の履歴 (`~/.claude/projects/` と、Orca のプロファイルの `projects/` に、パスをキーにして置かれている)。スクリプトは `.venv` を作り直し、履歴を新しいキーへ移す。リポジトリのファイルには、旧パスを書いた箇所はない。
-- **`.venv` の追加の依存 (extras)**: 作り直す前の `.venv` に何が入っているかを調べて、同じものを入れ直す (`dev` は常に入れる)。`.[dev]` だけを入れ直すと、`training` (ultralytics・onnx) や `world` (open-clip-torch) や `s3` (boto3) が消えるため。この環境では `dev,server,training,world` が検出される。`training` の入れ直しは、`uv` のキャッシュがなければ torch などのダウンロードが入るので時間がかかる。調べられないとき、または変えたいときは `--extras dev,training,s3` のように指定する (`--extras none` で何も入れない)。
-- **リンクした git worktree**: 旧ディレクトリの中にある worktree は、新しいパスを `git worktree repair` に渡さないと直らない (引数なしだと、成功を返すのに壊れたまま)。スクリプトは新しいパスを求めて渡し、直したあとに開けるかを確かめる。この環境には、リンクした worktree はない。
-- **引き継がれないもの**: Orca の作業カード (状態・コメント・リンクした PR)。Claude に出した許可 (`~/.claude.json` の `projects`)。
-- 途中で止まったら、原因を直して同じコマンドをもう一度実行すると、続きから進む。やめて元に戻す手順は、止まったときに表示される。
-- 改名が済んだら、スクリプトは消してよい。
 
 ## 作業の進め方と環境 (AI エージェント向け)
 
