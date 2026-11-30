@@ -170,20 +170,27 @@ async function sendHttp(blob, { notify = true } = {}) {
 
 let wsSentAt = 0;
 let wsReady = false; // 認証が通ったら true
+let wsRetryTimer = null;
 
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const q = new URLSearchParams({ camera_id: settings.cameraId });
   const url = `${proto}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws/detect?${q}`;
   wsReady = false;
-  ws = new WebSocket(url);
-  ws.binaryType = "arraybuffer";
+  const sock = new WebSocket(url);
+  ws = sock;
+  sock.binaryType = "arraybuffer";
+  // 停止や再接続で置き換えた古いソケットのイベントは無視する
+  // (古いソケットが後から開いたり閉じたりして、今のソケットの状態を壊さないように)
+  const current = () => ws === sock;
   // トークンは URL に入れず (ログに残るため)、接続直後の最初のメッセージで送る
-  ws.onopen = () => {
-    ws.send(JSON.stringify({ token: settings.token || "" }));
+  sock.onopen = () => {
+    if (!current()) return;
+    sock.send(JSON.stringify({ token: settings.token || "" }));
     setState("認証中…", "busy");
   };
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    if (!current()) return;
     const r = JSON.parse(ev.data);
     if (r.ready) { wsReady = true; wsRetry = 0; setState("監視中 (WebSocket)", "ok"); return; }
     inFlight = false;
@@ -191,7 +198,8 @@ function connectWs() {
     setState("監視中 (WebSocket)", "ok");
     showResult(r, performance.now() - wsSentAt);
   };
-  ws.onclose = (ev) => {
+  sock.onclose = (ev) => {
+    if (!current()) return;
     inFlight = false;
     wsReady = false;
     if (!running) return;
@@ -199,7 +207,10 @@ function connectWs() {
     // 指数バックオフで再接続 (最大 30 秒)
     const wait = Math.min(30000, 1000 * 2 ** wsRetry++);
     setState(`再接続待ち (${Math.round(wait / 1000)} 秒)`, "error");
-    setTimeout(() => { if (running) connectWs(); }, wait);
+    wsRetryTimer = setTimeout(() => {
+      wsRetryTimer = null;
+      if (running) connectWs();
+    }, wait);
   };
 }
 
@@ -210,11 +221,16 @@ async function tick() {
   if (settings.transport === "ws" && (ws?.readyState !== WebSocket.OPEN || !wsReady)) return;
 
   inFlight = true;
+  const sock = ws;
   try {
     const blob = await captureJpeg();
     if (settings.transport === "ws") {
+      const data = await blob.arrayBuffer();
+      // 画像を作っている間に停止・再接続した (inFlight はそちらで解除済み)
+      if (sock !== ws) return;
+      if (sock.readyState !== WebSocket.OPEN) { inFlight = false; return; }
       wsSentAt = performance.now();
-      ws.send(await blob.arrayBuffer()); // inFlight は onmessage で解除
+      sock.send(data); // inFlight は onmessage で解除
     } else {
       setState("送信中…", "busy");
       await sendHttp(blob);
@@ -305,6 +321,7 @@ async function start() {
   await requestWakeLock();
   if (settings.transport === "ws") {
     setState("接続中…", "busy");
+    wsRetry = 0;
     connectWs();
   } else {
     setState("監視中 (HTTP)", "ok");
@@ -316,8 +333,11 @@ async function stop() {
   running = false;
   clearTimeout(timer);
   inFlight = false;
-  ws?.close();
-  ws = null;
+  clearTimeout(wsRetryTimer); // 再接続待ちが残っていると、次の開始のあとで 2 本目のソケットを作る
+  wsRetryTimer = null;
+  const sock = ws;
+  ws = null; // 先に外しておくと、閉じたときのイベントは古いソケットのものとして無視される
+  sock?.close();
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   video.srcObject = null;
