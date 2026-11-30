@@ -134,3 +134,50 @@ def test_makes_val_split_for_images_train_layout(tmp_path):
     assert originals_in(train_dir).isdisjoint(originals_in(val_dir))
     val_images = list((val_dir / "images").iterdir())
     assert len(list((val_dir / "labels").iterdir())) == len(val_images) > 0
+
+
+def test_keeps_image_list_files(tmp_path):
+    """train.txt / val.txt (画像の一覧ファイル) は、標準のフォルダがあっても置き換えない。"""
+    root = tmp_path / "ds"
+    (root / "images/train").mkdir(parents=True)  # 一覧とは別に、標準の置き場所もある
+    (root / "train.txt").write_text("./images/train/a.jpg\n")
+    (root / "val.txt").write_text("./images/train/b.jpg\n")
+    data = root / "data.yaml"
+    data.write_text(yaml.safe_dump({"train": "train.txt", "val": "val.txt", "names": ["poop"]}))
+    fixed = yaml.safe_load(prepare_data_yaml(data, tmp_path / "out").read_text())
+    assert fixed["train"] == str((root / "train.txt").resolve())
+    assert fixed["val"] == str((root / "val.txt").resolve())
+
+
+def test_keeps_list_of_dirs(tmp_path):
+    root = tmp_path / "ds"
+    for d in ("images/train1", "images/train2", "images/val"):
+        (root / d).mkdir(parents=True)
+    data = root / "data.yaml"
+    data.write_text(yaml.safe_dump({"path": ".", "train": ["images/train1", "images/train2"],
+                                    "val": "images/val", "names": ["poop"]}))
+    fixed = yaml.safe_load(prepare_data_yaml(data, tmp_path / "out").read_text())
+    assert fixed["train"] == [str((root / "images/train1").resolve()),
+                              str((root / "images/train2").resolve())]
+
+
+def test_list_with_missing_entry_raises(tmp_path):
+    root = tmp_path / "ds"
+    (root / "images/train1").mkdir(parents=True)
+    (root / "images/train").mkdir(parents=True)
+    data = root / "data.yaml"
+    data.write_text(yaml.safe_dump({"train": ["images/train1", "images/nope"],
+                                    "names": ["poop"]}))
+    with pytest.raises(FileNotFoundError, match="images/nope"):
+        prepare_data_yaml(data, tmp_path / "out")
+
+
+def test_image_list_without_val_asks_for_val(tmp_path):
+    """train が一覧ファイルで val がないときは、フォルダ単位で分けられないので指定を求める。"""
+    root = tmp_path / "ds"
+    root.mkdir()
+    (root / "train.txt").write_text("./a.jpg\n")
+    data = root / "data.yaml"
+    data.write_text(yaml.safe_dump({"train": "train.txt", "names": ["poop"]}))
+    with pytest.raises(ValueError, match="val も指定"):
+        prepare_data_yaml(data, tmp_path / "out")
