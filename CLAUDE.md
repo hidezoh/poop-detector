@@ -51,3 +51,7 @@ poopcam-server --dry-run                # スマホモードのサーバー (htt
 - コメント・ドキュメント・コミットメッセージは日本語。
 - 新しい通知先は `notify/<name>.py` に `Notifier` を実装し、`main.build_notifiers` に登録、テストを追加する。
 - 検出モデルの差し替えはコード変更なし (`MODEL_PATH` と `TARGET_CLASSES`) で済む状態を保つ。
+
+## 引き継ぎ・参照
+
+- 今の状態・次にやること・決めたことの理由: `docs/handoff.md`。競合調査: `docs/competitors.md`。Cloudflare での公開: `docs/deploy-cloudflare.md`
