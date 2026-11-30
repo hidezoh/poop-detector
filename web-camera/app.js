@@ -1,7 +1,12 @@
 // 古いスマホをペットカメラにする PWA。
-// カメラ映像から一定間隔でフレームを JPEG にしてサーバーへ送り、返ってきた検出結果を重ねて表示する。
+// 検出は 2 通り:
+//  - サーバーで検出: 一定間隔でフレームを JPEG にして送り、返ってきた結果を重ねて表示する
+//    (poop-detector-server と同じオリジンから配信される前提。API は相対パス)
+//  - このブラウザの中で検出: ONNX Runtime Web (WebGPU / WebAssembly) で端末内だけで推論する。
+//    サーバー不要・映像は端末の外に出ない。検出したら音とバイブで知らせる
 // - カメラ (getUserMedia) は HTTPS か localhost でしか使えない
-// - サーバー (poop-detector-server) と同じオリジンから配信される前提 (API は相対パス)
+
+import { BrowserDetector, Gate } from "./detector.js";
 
 const $ = (id) => document.getElementById(id);
 const video = $("video");
@@ -12,7 +17,11 @@ const settingsDialog = $("settings");
 const settingsForm = $("settingsForm");
 
 const STORAGE_KEY = "poop-camera-settings";
-const DEFAULTS = { cameraId: "phone", interval: 3, transport: "ws", maxSide: 960, facing: "environment", token: "" };
+const DEFAULTS = {
+  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", maxSide: 960, facing: "environment", token: "",
+};
+const MODEL_URL = "vendor/model.onnx";
+const NAMES_URL = "vendor/model.json";
 
 let settings = loadSettings();
 let running = false;
@@ -27,6 +36,42 @@ let lastResultAt = 0;
 const captureCanvas = document.createElement("canvas");
 const still = $("still");
 let showingStill = false; // 「画像を選んで検出」の画像を表示中
+let serverless = false;   // 検出サーバーがない (静的ホスティングなど) → ブラウザ内で検出する
+let detectorPromise = null;
+let audioCtx = null;
+const gate = new Gate({ minHits: 2, cooldownSec: 60 });
+
+const useBrowser = () => settings.transport === "browser" || serverless;
+
+/** モデルと ONNX Runtime Web を最初の 1 回だけ読み込む。 */
+function getDetector() {
+  detectorPromise ??= BrowserDetector.create({
+    modelUrl: MODEL_URL,
+    namesUrl: NAMES_URL,
+    backend: settings.backend,
+    onStatus: (t) => setState(t, "busy"),
+  }).catch((e) => {
+    detectorPromise = null; // 次の操作でやり直せるように
+    throw e;
+  });
+  return detectorPromise;
+}
+
+/** 検出したときの音 (ユーザー操作の中で AudioContext を作っておく必要がある)。 */
+function beep() {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  for (const [i, freq] of [880, 660, 880].entries()) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.2, t + i * 0.22);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.22 + 0.2);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t + i * 0.22);
+    osc.stop(t + i * 0.22 + 0.2);
+  }
+}
 
 // ---------- 設定 ----------
 
@@ -64,11 +109,13 @@ settingsDialog.addEventListener("close", async () => {
     cameraId: f.cameraId.value.trim() || DEFAULTS.cameraId,
     interval: Math.max(1, Number(f.interval.value) || DEFAULTS.interval),
     transport: f.transport.value,
+    backend: f.backend.value,
     maxSide: Number(f.maxSide.value),
     facing: f.facing.value,
     token: f.token.value.trim(),
   };
   saveSettings(settings);
+  detectorPromise = null; // 実行環境を変えたときに作り直す
   if (running) { await stop(); await start(); } // 設定を反映して再起動
 });
 
@@ -82,13 +129,15 @@ function setState(text, kind = "idle") {
 function showResult(r, elapsedMs) {
   lastResult = r;
   lastResultAt = performance.now();
-  $("metrics").textContent =
-    `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms / 往復 ${Math.round(elapsedMs)} ms`;
+  $("metrics").textContent = r.local
+    ? `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms (${r.backend})`
+    : `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms / 往復 ${Math.round(elapsedMs)} ms`;
   if (r.notified.length) {
     const last = $("last");
-    last.textContent = `🔔 ${new Date().toLocaleTimeString()} に通知: ${r.notified.join(", ")}`;
+    last.textContent = `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.join(", ")}`;
     last.className = "alert";
-    navigator.vibrate?.(200);
+    navigator.vibrate?.([200, 100, 200]);
+    if (r.local) beep();
   }
   drawOverlay();
 }
@@ -207,6 +256,22 @@ async function tick() {
   if (!running) return;
   timer = setTimeout(tick, settings.interval * 1000);
   if (inFlight || !video.videoWidth) return;
+  if (useBrowser()) {
+    inFlight = true;
+    try {
+      const det = await getDetector();
+      const r = await det.detect(video, video.videoWidth, video.videoHeight);
+      Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
+      r.notified = gate.update(r.detections.map((d) => d.label));
+      setState(`監視中 (このブラウザの中 / ${r.backend})`, "ok");
+      showResult(r, r.inference_ms);
+    } catch (e) {
+      setState(`エラー: ${e.message}`, "error");
+    } finally {
+      inFlight = false;
+    }
+    return;
+  }
   if (settings.transport === "ws" && (ws?.readyState !== WebSocket.OPEN || !wsReady)) return;
 
   inFlight = true;
@@ -273,9 +338,16 @@ $("upload").addEventListener("change", async (ev) => {
   drawOverlay();
   setState("検出中…", "busy");
   try {
-    await sendHttp(await captureJpeg(still, still.naturalWidth, still.naturalHeight), { notify: false });
+    if (useBrowser()) {
+      const det = await getDetector();
+      setState("検出中…", "busy");
+      const r = await det.detect(still, still.naturalWidth, still.naturalHeight);
+      showResult(Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" }), r.inference_ms);
+    } else {
+      await sendHttp(await captureJpeg(still, still.naturalWidth, still.naturalHeight), { notify: false });
+    }
     const n = lastResult.detections.length;
-    setState(n ? `画像から ${n} 件検出しました (通知は送りません)` : "画像からは検出されませんでした", n ? "ok" : "idle");
+    setState(n ? `画像から ${n} 件検出しました (通知・音は出しません)` : "画像からは検出されませんでした", n ? "ok" : "idle");
     $("last").textContent = "";
   } catch (e) {
     setState(`エラー: ${e.message}`, "error");
@@ -299,11 +371,15 @@ async function start() {
   }
   video.srcObject = stream;
   await video.play();
+  audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+  audioCtx.resume?.();
   running = true;
   stage.classList.add("running");
   toggleBtn.textContent = "監視を停止";
   await requestWakeLock();
-  if (settings.transport === "ws") {
+  if (useBrowser()) {
+    setState("モデルを読み込み中…", "busy"); // 初回は約 12MB + ONNX Runtime の読み込みがある
+  } else if (settings.transport === "ws") {
     setState("接続中…", "busy");
     connectWs();
   } else {
@@ -338,10 +414,24 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
+if (settings.transport === "browser") {
+  fetch(NAMES_URL).then((r) => r.json()).then((info) => {
+    $("metrics").textContent = `検出対象: ${(info.target_classes || info.names).join(", ")}`;
+  }).catch(() => setState("vendor/ にモデルがありません (scripts/prepare_web.py)", "error"));
+}
+
 fetch("api/health")
   .then((r) => r.json())
   .then((h) => {
     $("metrics").textContent = `検出対象: ${h.target_classes.join(", ") || "すべて"}`;
-    if (h.auth_required && !settings.token) setState("トークンを設定してください", "error");
+    if (settings.transport !== "browser" && h.auth_required && !settings.token) setState("トークンを設定してください", "error");
   })
-  .catch(() => setState("サーバーに接続できません", "error"));
+  .catch(() => {
+    if (settings.transport === "browser") return; // ブラウザ内で検出する設定ならサーバーは不要
+    // 検出サーバーがない (静的ホスティングなど)。モデルが置いてあればブラウザの中で検出する
+    fetch(NAMES_URL).then((r) => (r.ok ? r.json() : Promise.reject())).then((info) => {
+      serverless = true;
+      $("metrics").textContent = `検出対象: ${(info.target_classes || info.names).join(", ")}`;
+      setState("サーバーなし: このブラウザの中で検出します", "idle");
+    }).catch(() => setState("サーバーに接続できません", "error"));
+  });

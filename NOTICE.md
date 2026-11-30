@@ -25,6 +25,7 @@
 | 名前 | ライセンス |
 |---|---|
 | ONNX Runtime | MIT |
+| ONNX Runtime Web (ブラウザ内検出。`scripts/prepare_web.py` が取得して配信元に置く) | MIT |
 | OpenCV (opencv-python-headless) | Apache-2.0 |
 | NumPy | BSD-3-Clause ほか |
 | Pydantic / pydantic-settings | MIT |

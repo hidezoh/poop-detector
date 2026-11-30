@@ -10,7 +10,9 @@
 - `main.py` — ラズパイモードのメインループ (カメラから一定間隔で pipeline に渡す)
 - `server.py` — スマホモードの FastAPI (`/api/detect`、`/ws/detect`、PWA の配信)。推論は `asyncio.to_thread`
 - `web-camera/` — スマホ用 PWA (ビルドなしの素の HTML / JS)。静的ファイルを変えたら `sw.js` の VERSION を上げる
-- `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / 画像ファイル
+- `web-camera/detector.js` — ブラウザ内検出 (ONNX Runtime Web)。後処理は `detector.py` と同じ手順に保ち、
+  変えたら `python tests/web/make_parity_fixture.py` で固定データを作り直して `node --test tests/web/detector.test.mjs`
+- `scripts/prepare_web.py` — `web-camera/vendor/` (ONNX Runtime Web + モデル、Git 管理外) を作る- `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / 画像ファイル
 - `detector.py` — YOLOv8 ONNX 推論 (前処理 letterbox、後処理 + numpy NMS)
 - `notify/` — `Notifier` プロトコル。`line.py` (Messaging API)、`fcm.py` (HTTP v1)
 - `storage.py` — 画像のローカル保存 + 任意で S3 (署名付き URL)
@@ -24,11 +26,12 @@
 - **LINE Notify (終了済み) と FCM 旧 API (サーバーキー) は使わない。** Messaging API / FCM v1 を使う。
 - 外部 API 呼び出しは `requests.Session` を注入できる形にし、テストは偽セッションで行う (実 API を叩かない)。
 - 1 つの通知先の失敗で他の通知やメインループを止めない (`send_all`)。
-- 秘密情報 (`.env`、`secrets/`、サービスアカウント JSON) と `*.onnx` / `*.pt` / 学習画像はコミットしない。
+- 秘密情報 (`.env`、`secrets/`、サービスアカウント JSON) と `*.onnx` (`poop.onnx` だけは例外) / `*.pt` / 学習画像 / `web-camera/vendor/` はコミットしない。
 - ラズパイの CPU・SD カード容量が限られる前提で書く (間隔をあけた推論、画像の上限枚数)。
 - サーバーは Cloudflare Tunnel で外部公開される前提。新しいエンドポイントにも `SERVER_API_TOKEN` の確認と
   サイズ上限を付ける。`camera_id` など外部から来る値は `sanitize_camera_id` などで無害化する。
-- PWA は HTTPS (secure context) 前提。外部ライブラリや CDN を使わず、古いスマホのブラウザで動く範囲で書く。
+- PWA は HTTPS (secure context) 前提。実行時に外部 CDN を読まない (ONNX Runtime Web は `vendor/` に固定ハッシュで置く)。
+  古いスマホのブラウザで動く範囲で書く。
 
 ## 開発コマンド
 

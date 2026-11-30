@@ -36,3 +36,6 @@ captures/
 .DS_Store
 .idea/
 .vscode/
+
+# ブラウザ検出用 (scripts/prepare_web.py が作る。ONNX Runtime Web とモデルのコピーで 30MB 超)
+web-camera/vendor/
