@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     detection_interval_sec: float = Field(1.0, gt=0)
     cooldown_sec: float = Field(600.0, ge=0)
     min_consecutive_hits: int = Field(3, ge=1)
+    # カメラをまたいだ全体の最小通知間隔 (スマホモードで camera_id を変えた連投を防ぐ)
+    notify_min_interval_sec: float = Field(60.0, ge=0)
 
     # ---- LINE Messaging API ----
     line_channel_access_token: SecretStr | None = None
@@ -50,7 +52,30 @@ class Settings(BaseSettings):
     s3_url_expires_sec: int = 86400
     aws_region: str = "ap-northeast-1"
 
+    # ---- スマホモード (FastAPI サーバー) ----
+    # Cloudflare Tunnel は localhost に接続するので既定はループバックのみ。
+    # 0.0.0.0 など外から届くアドレスで待ち受けるには SERVER_API_TOKEN が必須
+    server_host: str = "127.0.0.1"
+    server_port: int = 8000
+    # 外部公開 (Cloudflare Tunnel 等) するなら必ず設定する
+    server_api_token: SecretStr | None = None
+    max_upload_bytes: int = 5 * 1024 * 1024
+    web_camera_dir: Path = Path("web-camera")
+
     log_level: str = "INFO"
+
+    @field_validator(
+        "server_api_token", "line_channel_access_token", "line_to", "fcm_project_id",
+        "fcm_service_account_file", "fcm_topic", "s3_bucket", mode="before",
+    )
+    @classmethod
+    def _empty_to_none(cls, v: object) -> object:
+        """.env の `KEY=` (空) は未設定として扱う。空のトークンが認証を通るのを防ぐ。"""
+        if isinstance(v, str) and not v.strip():
+            return None
+        if isinstance(v, SecretStr) and not v.get_secret_value().strip():
+            return None
+        return v
 
     @property
     def line_enabled(self) -> bool:

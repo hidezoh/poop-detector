@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#3b2a20">
+  <meta name="mobile-web-app-capable" content="yes">
+  <!-- 古い iOS Safari 向け (ホーム画面から全画面で開く) -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Poop Camera</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <!-- カメラ映像と検出結果のオーバーレイ -->
+    <div id="stage">
+      <video id="video" playsinline muted autoplay></video>
+      <img id="still" alt="選んだ画像" hidden>
+      <canvas id="overlay"></canvas>
+      <div id="placeholder">「監視を開始」を押すとカメラが起動します</div>
+    </div>
+
+    <!-- 状態表示 -->
+    <section id="status" aria-live="polite">
+      <div><span id="dot" class="dot idle"></span><span id="state">停止中</span></div>
+      <div id="metrics">—</div>
+      <div id="last"></div>
+    </section>
+
+    <div class="buttons">
+      <button id="toggle" type="button" class="primary">監視を開始</button>
+      <button id="settingsBtn" type="button">設定</button>
+    </div>
+    <!-- デモ用: カメラの代わりに写真を選んで検出 (通知は送らない) -->
+    <label class="button" id="uploadLabel">画像を選んで検出
+      <input id="upload" type="file" accept="image/*" hidden>
+    </label>
+
+    <!-- AGPL-3.0 第 13 条: ネットワーク経由の利用者にソースコードの入手先を示す。
+         改変版を公開するときは、href を改変版のソースの場所に変える -->
+    <footer id="credits">
+      <a href="https://github.com/hidezoh/poop-detector" target="_blank" rel="noopener">ソースコード</a> (AGPL-3.0) ·
+      <a href="https://github.com/hidezoh/poop-detector/blob/main/NOTICE.md" target="_blank" rel="noopener">ライセンスとクレジット</a><br>
+      検出モデル: YOLOv8 (Ultralytics, AGPL-3.0) /
+      学習データ: Dog Poop by cj-capstone (Roboflow Universe, CC BY 4.0)
+    </footer>
+
+    <!-- 設定 (localStorage に保存) -->
+    <dialog id="settings">
+      <form method="dialog" id="settingsForm">
+        <h2>設定</h2>
+        <label>カメラ名 (通知に表示)
+          <input name="cameraId" pattern="[A-Za-z0-9_\-]{1,32}" placeholder="garden" required>
+        </label>
+        <label>送信間隔 (秒)
+          <input name="interval" type="number" min="1" max="60" step="0.5" required>
+        </label>
+        <label>送信方法
+          <select name="transport">
+            <option value="ws">WebSocket (おすすめ)</option>
+            <option value="http">HTTP POST</option>
+          </select>
+        </label>
+        <label>送信画像の長辺 (px)
+          <select name="maxSide">
+            <option value="640">640 (軽い)</option>
+            <option value="960">960</option>
+            <option value="1280">1280 (小さいフンも見やすい)</option>
+          </select>
+        </label>
+        <label>カメラ
+          <select name="facing">
+            <option value="environment">背面カメラ</option>
+            <option value="user">前面カメラ</option>
+          </select>
+        </label>
+        <label>アクセストークン
+          <input name="token" type="password" autocomplete="off" placeholder="サーバーの SERVER_API_TOKEN">
+        </label>
+        <div class="buttons">
+          <button value="cancel" formnovalidate>キャンセル</button>
+          <button value="save" class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

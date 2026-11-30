@@ -19,6 +19,8 @@ secrets/
 *.pt
 src/poop_detector/models/*
 !src/poop_detector/models/.gitkeep
+# 学習済みのフン検出モデル (約 12MB)。出典とライセンスは NOTICE.md
+!src/poop_detector/models/poop.onnx
 training/runs/
 runs/
 

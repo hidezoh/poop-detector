@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#3b2a20"/>
+  <!-- カメラ本体 -->
+  <rect x="96" y="160" width="320" height="224" rx="40" fill="#e8a33d"/>
+  <rect x="200" y="124" width="112" height="52" rx="16" fill="#e8a33d"/>
+  <circle cx="256" cy="272" r="80" fill="#3b2a20"/>
+  <circle cx="256" cy="272" r="56" fill="#f4ede8"/>
+  <!-- 肉球 -->
+  <ellipse cx="256" cy="286" rx="22" ry="18" fill="#3b2a20"/>
+  <circle cx="230" cy="256" r="9" fill="#3b2a20"/>
+  <circle cx="250" cy="246" r="9" fill="#3b2a20"/>
+  <circle cx="270" cy="246" r="9" fill="#3b2a20"/>
+  <circle cx="288" cy="258" r="9" fill="#3b2a20"/>
+</svg>

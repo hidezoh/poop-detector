@@ -6,7 +6,8 @@ import numpy as np
 
 from poop_detector.config import Settings
 from poop_detector.detector import Detection
-from poop_detector.main import NotificationGate, run
+from poop_detector.main import run
+from poop_detector.pipeline import DetectionPipeline, NotificationGate
 from poop_detector.storage import ImageStorage
 
 
@@ -84,6 +85,57 @@ def test_run_dry_run_does_not_notify(tmp_path):
     run(Settings(_env_file=None), StubCamera(), StubDetector(), [notifier],
         ImageStorage(tmp_path), threading.Event(), once=True, dry_run=True)
     assert notifier.sent == []
+
+
+def test_pipeline_cooldown_is_per_source(tmp_path):
+    notifier = RecordingNotifier()
+    pipeline = DetectionPipeline(StubDetector(), [notifier], ImageStorage(tmp_path),
+                                 cooldown_sec=600, min_consecutive_hits=1)
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    assert pipeline.process(frame, "garden").notified == {"dog"}
+    assert pipeline.process(frame, "garden").notified == set()   # クールダウン中
+    assert pipeline.process(frame, "balcony").notified == {"dog"}  # 別カメラは別扱い
+    assert "[balcony]" in notifier.sent[-1].message
+
+
+def test_pipeline_global_rate_limit_across_sources(tmp_path):
+    """camera_id を変えてもクールダウンをすり抜けて連投できない。"""
+    clock = Clock()
+    notifier = RecordingNotifier()
+    pipeline = DetectionPipeline(StubDetector(), [notifier], ImageStorage(tmp_path),
+                                 cooldown_sec=600, min_consecutive_hits=1, clock=clock,
+                                 notify_min_interval_sec=60)
+    frame = np.zeros((48, 64, 3), dtype=np.uint8)
+    assert pipeline.process(frame, "a").notified == {"dog"}
+    assert pipeline.process(frame, "b").notified == set()  # 全体の間隔内
+    clock.t = 61
+    assert pipeline.process(frame, "c").notified == {"dog"}
+    assert len(notifier.sent) == 2
+
+
+def test_rate_limited_source_is_not_put_on_cooldown(tmp_path):
+    """全体の間隔で保留されたカメラは、クールダウンを消費せず間隔明けに通知される
+    (別のカメラ名で連投して本物のカメラの通知を長時間止める、ということができない)。"""
+    clock = Clock()
+    notifier = RecordingNotifier()
+    pipeline = DetectionPipeline(StubDetector(), [notifier], ImageStorage(tmp_path),
+                                 cooldown_sec=600, min_consecutive_hits=1, clock=clock,
+                                 notify_min_interval_sec=60)
+    frame = np.zeros((48, 64, 3), dtype=np.uint8)
+    assert pipeline.process(frame, "attacker").notified == {"dog"}
+    clock.t = 10
+    assert pipeline.process(frame, "garden").notified == set()   # 保留
+    clock.t = 61
+    assert pipeline.process(frame, "garden").notified == {"dog"}  # 600 秒待たずに通知
+    assert "[garden]" in notifier.sent[-1].message
+
+
+def test_pipeline_caps_number_of_sources(tmp_path):
+    pipeline = DetectionPipeline(StubDetector(), [], ImageStorage(tmp_path),
+                                 cooldown_sec=600, max_sources=3)
+    for i in range(10):
+        pipeline.gate_for(f"cam{i}")
+    assert list(pipeline._gates) == ["cam7", "cam8", "cam9"]
 
 
 def test_storage_keeps_max_files(tmp_path):

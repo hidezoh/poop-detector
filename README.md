@@ -1,13 +1,20 @@
 # poop-detector 🐶💩
 
-ラズパイ + カメラで庭などを常時監視し、**犬のフンを検出したらスマホに通知**するアプリです。
+庭などを常時監視し、**犬のフンを検出したらスマホに通知**するアプリです。
+カメラは 2 通りから選べます。
+
+| モード | カメラ | 推論する場所 | 向いている人 |
+|---|---|---|---|
+| **ラズパイモード** | ラズパイ + カメラモジュール / USB カメラ | ラズパイ | 屋外に常設したい |
+| **スマホモード** | 使っていない古いスマホのブラウザ | 家の PC / ラズパイ (FastAPI サーバー) | 部品を買わずにすぐ試したい |
 
 ```
-カメラ (USB / Pi Camera) ─▶ YOLOv8n (ONNX Runtime) ─▶ 連続検出 & クールダウン判定
-                                                         │
-                                  画像保存 (ローカル / S3) ◀┤
-                                                         ├─▶ LINE (Messaging API)
-                                                         └─▶ Firebase Cloud Messaging
+[ラズパイモード]
+カメラ (USB / Pi Camera) ──────────────▶ YOLOv8n (ONNX Runtime) ─▶ 連続検出 & クールダウン判定
+                                              ▲                        │
+[スマホモード]                                │       画像保存 (ローカル / S3) ◀┤
+古いスマホ (PWA) ─ HTTPS ─▶ Cloudflare Tunnel ─▶ FastAPI                 ├─▶ LINE (Messaging API)
+   ▲ 検出結果をオーバーレイ表示 ◀──────────────┘                         └─▶ Firebase Cloud Messaging
 ```
 
 ## 特長
@@ -17,18 +24,18 @@
 - **モデル差し替えが簡単**: 初期状態は COCO の `dog` で代用。学習したフン検出モデルに
   `.env` の 2 行を変えるだけで切り替えられる (クラス名は ONNX のメタデータから自動取得)。
 - **USB カメラとラズパイカメラモジュール (picamera2) の両対応**。
+- **古いスマホをカメラにできる**: ブラウザで URL を開くだけ (アプリのインストール不要、PWA)。
 - systemd で自動起動・異常終了時の自動再起動。
 
 ## 必要なハードウェア
 
-| 物 | 推奨 |
-|---|---|
-| 本体 | Raspberry Pi 5 (4GB 以上)。Pi 4 (4GB) でも動作可 |
-| カメラ | Raspberry Pi Camera Module 3 (夜間も見るなら NoIR + IR ライト) / USB Web カメラ |
-| ストレージ | microSD 32GB 以上 (A2 クラス) |
-| 電源 | 公式電源 (Pi 5 は 27W USB-C) |
+**ラズパイモード**: Raspberry Pi 5 (4GB 以上)、Camera Module 3 か USB カメラ、microSD 32GB 以上、
+公式電源、Active Cooler。
 
-詳細は [docs/hardware.md](docs/hardware.md) 。
+**スマホモード**: 古いスマホ (最新の Chrome が入る Android 8 以降か、iOS 16.4 以降の iPhone が目安)、充電器、
+スマホスタンド。加えて、サーバーを動かす常時起動の PC・Mac・ラズパイのどれか 1 台。
+
+詳細と比較は [docs/hardware.md](docs/hardware.md) 。
 
 ## 通知サービスについて (重要)
 
@@ -42,6 +49,18 @@
 ## セットアップ
 
 ### 1. モデルを用意する (PC で)
+
+**同梱のフン検出モデルを使うなら、この手順は要りません。** リポジトリに入っている
+`src/poop_detector/models/poop.onnx` を使うように、`.env` を次のようにします
+(クラス名は大文字・小文字を区別します。`Home` は通知の対象にしません)。
+
+```dotenv
+MODEL_PATH=src/poop_detector/models/poop.onnx
+TARGET_CLASSES=["Poop"]
+```
+
+COCO の `dog` で代用する初期設定のまま試すときは、`yolov8n.onnx` を作ります
+(ultralytics が要るので PC で行います)。
 
 ```bash
 git clone git@github.com:hidezoh/poop-detector.git && cd poop-detector
@@ -58,7 +77,7 @@ python training/export_onnx.py   # yolov8n.pt を取得し src/poop_detector/mod
 # ラズパイ上で
 git clone git@github.com:hidezoh/poop-detector.git ~/poop-detector
 cd ~/poop-detector && ./scripts/install_on_pi.sh
-# PC からモデルをコピー
+# yolov8n.onnx を使う場合だけ、PC からコピーする (同梱の poop.onnx は clone で入っている)
 scp src/poop_detector/models/yolov8n.onnx pi@raspberrypi.local:~/poop-detector/src/poop_detector/models/
 ```
 
@@ -95,14 +114,89 @@ poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通�
 |---|---|---|
 | `CAMERA_BACKEND` | `opencv` | `opencv` (USB) / `picamera2` (カメラモジュール) |
 | `MODEL_PATH` | `src/poop_detector/models/yolov8n.onnx` | ONNX モデル |
-| `TARGET_CLASSES` | `["dog"]` | 通知対象クラス。学習後は `["poop"]` |
+| `TARGET_CLASSES` | `["dog"]` | 通知対象クラス (大文字・小文字を区別)。同梱の `poop.onnx` なら `["Poop"]` |
 | `CONFIDENCE_THRESHOLD` | `0.5` | 信頼度の閾値 |
 | `INPUT_SIZE` | `640` | 推論サイズ (エクスポート時と同じにする) |
 | `DETECTION_INTERVAL_SEC` | `1.0` | 推論間隔 |
 | `MIN_CONSECUTIVE_HITS` | `3` | 連続何回で通知するか |
 | `COOLDOWN_SEC` | `600` | 同じクラスの再通知までの秒数 |
+| `NOTIFY_MIN_INTERVAL_SEC` | `60` | カメラをまたいだ全体の最小通知間隔 |
 
 検出画像は `captures/YYYY-MM-DD/` に保存され、`STORAGE_MAX_FILES` 枚を超えると古い順に消えます。
+
+## 古いスマホを使う方法 (スマホモード)
+
+使わなくなったスマホを窓際などに置いてカメラにします。スマホは**ブラウザで URL を開くだけ**です。
+推論は家の PC / Mac / ラズパイで動かす FastAPI サーバー (`poop-detector-server`) が行い、
+検出したら LINE / FCM に通知します。
+
+### 1. サーバーを起動する (PC / Mac / ラズパイ)
+
+```bash
+pip install -e ".[server]"
+python training/export_onnx.py          # モデルがまだなければ
+cp .env.example .env                    # LINE / FCM と SERVER_API_TOKEN を設定
+openssl rand -hex 24                    # SERVER_API_TOKEN に使う値を作る
+poop-detector-server                    # http://127.0.0.1:8000 で起動 (--dry-run で通知なし)
+```
+
+既定ではこのマシンからしか接続できません (Cloudflare Tunnel はこのマシンから localhost に接続するので、これで動きます)。
+`SERVER_HOST=0.0.0.0` などで外から届くようにする場合は、`SERVER_API_TOKEN` を設定しないと起動しません。
+
+### 2. HTTPS で公開する (Cloudflare Tunnel)
+
+スマホのブラウザがカメラを使えるのは **HTTPS のページだけ**です (`http://192.168.x.x` では動きません)。
+[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) を使うと、
+ルーターの設定や証明書なしでローカルのサーバーを HTTPS で公開できます。
+
+```bash
+brew install cloudflared                # Mac。ラズパイ・Linux は公式のパッケージを使う
+cloudflared tunnel --url http://localhost:8000
+# → https://xxxx-xxxx.trycloudflare.com のような URL が表示される
+```
+
+- 上の「Quick Tunnel」はアカウント不要で手軽ですが、**起動するたびに URL が変わります**。常用するなら
+  Cloudflare アカウントと自分のドメインで名前付きトンネル (`cloudflared tunnel create`) を作ると URL が固定されます。
+- 公開 URL は誰でもアクセスできるので、**`SERVER_API_TOKEN` を必ず設定**してください。
+  さらに絞るなら Cloudflare Access (メール認証など) を前段に置きます。
+- WebSocket もそのまま Tunnel を通ります。
+
+### 3. スマホで開く
+
+1. スマホのブラウザで `https://<公開URL>/#token=<SERVER_API_TOKEN>&camera=garden` を開く。
+   トークンとカメラ名は端末に保存され、URL からは消えます (次回からは `https://<公開URL>/` だけで OK)。
+   `#` 以降はサーバーに送られないので、トークンがアクセスログに残りません。
+2. 「監視を開始」→ カメラの使用を許可。検出結果が映像に枠で重なって表示されます。
+3. ホーム画面に追加 (Android: メニュー →「ホーム画面に追加」/ iOS: 共有 →「ホーム画面に追加」) すると
+   アプリのように全画面で開けます。
+4. 「設定」で送信間隔 (既定 3 秒)、WebSocket / HTTP、画像サイズ、前面・背面カメラを変えられます。
+
+### スマホを常時カメラにするときの注意
+
+- **画面を点けたまま、ブラウザを前面にしておく**必要があります (バックグラウンドではカメラが止まる)。
+  対応端末では Wake Lock で画面の消灯を防ぎますが、端末の「自動ロック」もオフにしておくと確実です。
+- 充電しっぱなしになるので、バッテリーの膨張に注意 (充電上限 80% の設定があれば有効に)。
+- 複数台使うときはカメラ名を変えると、通知に `[garden]` のように表示され、クールダウンも別々に数えます。
+  ただし通知の連投を防ぐため、カメラをまたいで `NOTIFY_MIN_INTERVAL_SEC` (既定 60 秒) は次の通知を送りません
+  (保留されたカメラは、間隔が明けた直後に検出が続いていれば通知されます)。
+
+### API
+
+| メソッド | パス | 内容 |
+|---|---|---|
+| GET | `/` | PWA |
+| GET | `/api/health` | 死活確認・検出対象クラス |
+| POST | `/api/detect` | multipart の `image` (と `camera_id`) を受けて検出結果を返す |
+| WS | `/ws/detect?camera_id=..` | 最初に `{"token": ".."}` を送り、`{"ready": true}` の後は JPEG をバイナリで送ると 1 枚ごとに JSON で結果を返す |
+
+認証は HTTP が `Authorization: Bearer <token>`、WebSocket が接続直後の最初のメッセージ `{"token": "<token>"}` です
+(トークンを URL に入れるとアクセスログに残るため)。画像は JPEG / PNG、5MB 以下・4096×4096 画素以下に限ります。
+レスポンスの例:
+
+```json
+{"width": 960, "height": 540, "inference_ms": 52.1, "notified": ["dog"],
+ "detections": [{"label": "dog", "confidence": 0.91, "box": [410, 220, 590, 470]}]}
+```
 
 ## フン検出モデルを作る
 
@@ -111,7 +205,7 @@ poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通�
 ## 開発
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]"     # server の依存も入る
 pytest
 ruff check .
 ```
@@ -119,7 +213,9 @@ ruff check .
 ## ディレクトリ構成
 
 ```
-src/poop_detector/   main.py (ループ) / camera.py / detector.py / storage.py / config.py / notify/
+src/poop_detector/   main.py (ラズパイのループ) / server.py (スマホ用 FastAPI) / pipeline.py (検出〜通知の共通処理)
+                     camera.py / detector.py / storage.py / config.py / notify/
+web-camera/          スマホ用 PWA (index.html / app.js / sw.js / manifest)
 training/            学習・ONNX エクスポート
 scripts/             ラズパイへのインストール・起動
 systemd/             サービス定義
@@ -128,10 +224,24 @@ docs/                ハードウェア・ラズパイのセットアップ
 
 ## 今後
 
-- FastAPI の通知サーバー (検出履歴の閲覧、画像の配信、通知先の管理)
+- 検出履歴の閲覧・画像の配信 (FastAPI サーバーの拡張)
 - Raspberry Pi AI HAT+ (Hailo) による推論の高速化
 - 検出した場所 (エリア) の指定 (ROI)
 
 ## ライセンス
 
-未定 (private)。学習に使う ultralytics は AGPL-3.0 です。
+このリポジトリのコードは **GNU Affero General Public License v3.0 (AGPL-3.0)** で公開しています
+(全文は [LICENSE](LICENSE))。モデルの学習・変換に使う ultralytics (YOLOv8) が AGPL-3.0 のため、
+それに合わせています。
+
+- **ネットワーク経由で使わせる場合も対象です。** 改変したサーバー (`poop-detector-server`) を
+  他の人に使わせるときは、その改変版のソースコードを利用者に提供してください。
+  自分と家族だけで使う分には、特に何かする必要はありません。
+- **他の人にネットワーク経由で使ってもらう場合**は、PWA の画面下にある「ソースコード」リンクが
+  AGPL-3.0 第 13 条の「ソースの入手先の提示」になります。改変して公開するときは、
+  `web-camera/index.html` のリンクを改変版のソースの場所 (自分のフォークなど) に変えてください。
+  画面には学習データ (CC BY 4.0) のクレジットも表示しています。消さないでください。
+- 学習済みモデル (`poop.onnx`) は、YOLOv8 (AGPL-3.0) と学習データ (CC BY 4.0) の両方の対象です。
+  リポジトリに含めています (`src/poop_detector/models/poop.onnx`、約 12MB)。
+  再配布するときは [NOTICE.md](NOTICE.md) の表示を付けてください。
+- 使っているライブラリのライセンスと、学習データのクレジットは [NOTICE.md](NOTICE.md) にまとめています。

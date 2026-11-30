@@ -1,0 +1,134 @@
+:root {
+  --bg: #1a1411;
+  --panel: #2a211c;
+  --text: #f4ede8;
+  --muted: #b9a99d;
+  --accent: #e8a33d;
+  --danger: #ff5a4e;
+  --ok: #5ccf8a;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 100%;
+  padding: max(12px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+}
+
+#stage {
+  position: relative;
+  flex: 1;
+  min-height: 50vh;
+  background: #000;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+#video, #still, #overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#video, #still { object-fit: contain; }
+#still[hidden] { display: none; }
+
+label.button {
+  display: grid;
+  place-items: center;
+  min-height: 48px;
+  margin: 0;
+  border: 1px dashed #4a3c33;
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+#placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  text-align: center;
+  color: var(--muted);
+}
+
+#stage.running #placeholder, #stage.still #placeholder { display: none; }
+
+#status {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  background: var(--panel);
+  border-radius: 12px;
+  font-size: 14px;
+}
+
+#metrics, #last { color: var(--muted); font-variant-numeric: tabular-nums; }
+#last.alert { color: var(--danger); font-weight: 700; }
+
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.dot.ok { background: var(--ok); }
+.dot.busy { background: var(--accent); }
+.dot.error { background: var(--danger); }
+
+.buttons { display: flex; gap: 8px; }
+.buttons button { flex: 1; }
+
+button {
+  min-height: 48px;
+  padding: 0 16px;
+  border: 1px solid #4a3c33;
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 16px;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: #1a1411; font-weight: 700; }
+
+dialog {
+  width: min(92vw, 420px);
+  border: none;
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+}
+dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+dialog h2 { margin-top: 0; font-size: 18px; }
+
+label { display: grid; gap: 4px; margin-bottom: 12px; font-size: 14px; color: var(--muted); }
+
+input, select {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid #4a3c33;
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px; /* iOS のズーム防止 */
+}
+
+#credits { margin-top: 8px; font-size: 12px; line-height: 1.6; color: var(--muted); text-align: center; }
+#credits a { color: var(--muted); }
