@@ -34,17 +34,33 @@ def original_name(image_name: str) -> str:
     return image_name.split(".rf.")[0]
 
 
-def group_split(train_dir: Path, out_dir: Path, val_fraction: float = 0.15,
+def label_dir_for(image_dir: Path) -> Path:
+    """画像フォルダに対応するラベルフォルダ (ultralytics と同じく最後の images を labels に替える)。
+
+    train/images → train/labels、images/train → labels/train のどちらの形式にも対応する。
+    """
+    parts = list(image_dir.parts)
+    if "images" not in parts:
+        raise ValueError(f"画像フォルダのパスに images が含まれていません: {image_dir}")
+    i = len(parts) - 1 - parts[::-1].index("images")
+    parts[i] = "labels"
+    return Path(*parts)
+
+
+def group_split(image_dir: Path, out_dir: Path, val_fraction: float = 0.15,
                 seed: int = 0) -> tuple[Path, Path]:
-    """train フォルダを、元写真ごとにまとめて train / val に分けてコピーする。
+    """学習用の画像フォルダを、元写真ごとにまとめて train / val に分けてコピーする。
 
     拡張コピーを画像単位でランダムに分けると、同じ元写真が学習と検証の両方に入り、
     検証の精度が実際より高く出てしまう。元写真単位で分けてこれを防ぐ。
+    out_dir の train / val は毎回作り直す (前回の分割が残ると、画像を足して分け直したときに
+    同じ写真が両方に入るため)。
     """
     import random
     import shutil
 
-    images = sorted((train_dir / "images").iterdir())
+    label_dir = label_dir_for(image_dir)
+    images = sorted(p for p in image_dir.iterdir() if p.is_file())
     groups: dict[str, list[Path]] = {}
     for img in images:
         groups.setdefault(original_name(img.name), []).append(img)
@@ -61,12 +77,13 @@ def group_split(train_dir: Path, out_dir: Path, val_fraction: float = 0.15,
         count += len(groups[name])
 
     for split in ("train", "val"):
-        (out_dir / split / "images").mkdir(parents=True, exist_ok=True)
-        (out_dir / split / "labels").mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(out_dir / split, ignore_errors=True)
+        (out_dir / split / "images").mkdir(parents=True)
+        (out_dir / split / "labels").mkdir(parents=True)
     for name, imgs in groups.items():
         split = "val" if name in val_names else "train"
         for img in imgs:
-            label = train_dir / "labels" / (img.stem + ".txt")
+            label = label_dir / (img.stem + ".txt")
             shutil.copy2(img, out_dir / split / "images" / img.name)
             if label.exists():
                 shutil.copy2(label, out_dir / split / "labels" / label.name)
@@ -109,8 +126,7 @@ def prepare_data_yaml(data_yaml: Path, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     # 検証用データが無ければ、train から元写真単位で切り出す
     if "val" not in cfg:
-        train_dir = Path(cfg["train"]).parent
-        train_split, val_split = group_split(train_dir, out_dir / "split")
+        train_split, val_split = group_split(Path(cfg["train"]), out_dir / "split")
         cfg["train"] = str(train_split / "images")
         cfg["val"] = str(val_split / "images")
     fixed = out_dir / "data.resolved.yaml"

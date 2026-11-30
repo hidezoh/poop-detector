@@ -28,8 +28,9 @@
 - 1 つの通知先の失敗で他の通知やメインループを止めない (`send_all`)。
 - 秘密情報 (`.env`、`secrets/`、サービスアカウント JSON) と `*.onnx` (`poop.onnx` だけは例外) / `*.pt` / 学習画像 / `web-camera/vendor/` はコミットしない。
 - ラズパイの CPU・SD カード容量が限られる前提で書く (間隔をあけた推論、画像の上限枚数)。
-- サーバーは Cloudflare Tunnel で外部公開される前提。新しいエンドポイントにも `SERVER_API_TOKEN` の確認と
-  サイズ上限を付ける。`camera_id` など外部から来る値は `sanitize_camera_id` などで無害化する。
+- サーバーは Cloudflare Tunnel で外部公開される前提。`/api/` 以下は `server.RequestGuard` が本文を読む前に
+  `SERVER_API_TOKEN` と本文の大きさを確かめる (トークンなしで出す API は `PUBLIC_API_PATHS` に足す)。
+  `camera_id` など外部から来る値は `sanitize_camera_id` などで無害化する。
 - PWA は HTTPS (secure context) 前提。実行時に外部 CDN を読まない (ONNX Runtime Web は `vendor/` に固定ハッシュで置く)。
   古いスマホのブラウザで動く範囲で書く。
 
