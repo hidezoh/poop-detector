@@ -1,4 +1,4 @@
-# poop-detector — Claude Code 規約
+# poopcam — Claude Code 規約
 
 ラズパイ + カメラで犬のフンを検出し、LINE / FCM でスマホに通知する Python アプリ。
 
@@ -6,7 +6,7 @@
 
 2 つのモードがあり、検出〜通知は `pipeline.DetectionPipeline` を共有する。
 
-- `src/poop_detector/pipeline.py` — 検出 → NotificationGate (連続検出・クールダウン、カメラごと) → 保存 → 通知
+- `src/poopcam/pipeline.py` — 検出 → NotificationGate (連続検出・クールダウン、カメラごと) → 保存 → 通知
 - `main.py` — ラズパイモードのメインループ (カメラから一定間隔で pipeline に渡す)
 - `server.py` — スマホモードの FastAPI (`/api/detect`、`/ws/detect`、PWA の配信)。推論は `asyncio.to_thread`
 - `web-camera/` — スマホ用 PWA (ビルドなしの素の HTML / JS)。静的ファイルを変えたら `sw.js` の VERSION を上げる
@@ -41,8 +41,8 @@
 uv venv && uv pip install -e ".[dev]"   # または python -m venv .venv && pip install -e ".[dev]"
 pytest                                  # テスト
 ruff check .                            # lint
-poop-detector --image x.jpg --once --dry-run   # モデルを置いた状態での動作確認
-poop-detector-server --dry-run          # スマホモードのサーバー (http://localhost:8000)
+poopcam --image x.jpg --once --dry-run  # モデルを置いた状態での動作確認
+poopcam-server --dry-run                # スマホモードのサーバー (http://localhost:8000)
 ```
 
 ## 規約

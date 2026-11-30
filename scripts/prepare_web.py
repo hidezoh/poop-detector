@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "web-camera" / "vendor"
-DEFAULT_MODEL = ROOT / "src" / "poop_detector" / "models" / "poop.onnx"
+DEFAULT_MODEL = ROOT / "src" / "poopcam" / "models" / "poop.onnx"
 
 ORT_VERSION = "1.22.0"
 ORT_BASE = f"https://cdn.jsdelivr.net/npm/onnxruntime-web@{ORT_VERSION}/dist/"

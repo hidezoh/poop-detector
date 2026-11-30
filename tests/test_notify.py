@@ -2,9 +2,9 @@
 
 import pytest
 
-from poop_detector.notify import Notification, send_all
-from poop_detector.notify.fcm import SEND_URL, FcmNotifier
-from poop_detector.notify.line import BROADCAST_URL, PUSH_URL, LineNotifier
+from poopcam.notify import Notification, send_all
+from poopcam.notify.fcm import SEND_URL, FcmNotifier
+from poopcam.notify.line import BROADCAST_URL, PUSH_URL, LineNotifier
 
 
 class FakeResponse:

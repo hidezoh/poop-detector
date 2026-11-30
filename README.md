@@ -1,4 +1,6 @@
-# poop-detector 🐶💩
+# poopcam 🐶💩
+
+> 旧名は poop-detector です (2026-11-30 に改名)。古いリポジトリの URL は GitHub がこちらへ転送します。
 
 庭などを常時監視し、**犬のフンを検出したらスマホに通知**するアプリです。
 カメラは 2 通りから選べます。
@@ -51,11 +53,11 @@
 ### 1. モデルを用意する (PC で)
 
 **同梱のフン検出モデルを使うなら、この手順は要りません。** リポジトリに入っている
-`src/poop_detector/models/poop.onnx` を使うように、`.env` を次のようにします
+`src/poopcam/models/poop.onnx` を使うように、`.env` を次のようにします
 (クラス名は大文字・小文字を区別します。`Home` は通知の対象にしません)。
 
 ```dotenv
-MODEL_PATH=src/poop_detector/models/poop.onnx
+MODEL_PATH=src/poopcam/models/poop.onnx
 TARGET_CLASSES=["Poop"]
 ```
 
@@ -63,10 +65,10 @@ COCO の `dog` で代用する初期設定のまま試すときは、`yolov8n.on
 (ultralytics が要るので PC で行います)。
 
 ```bash
-git clone git@github.com:hidezoh/poop-detector.git && cd poop-detector
+git clone git@github.com:hidezoh/poopcam.git && cd poopcam
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[training,dev]"
-python training/export_onnx.py   # yolov8n.pt を取得し src/poop_detector/models/yolov8n.onnx を作る
+python training/export_onnx.py   # yolov8n.pt を取得し src/poopcam/models/yolov8n.onnx を作る
 ```
 
 ### 2. ラズパイにインストール
@@ -75,10 +77,10 @@ python training/export_onnx.py   # yolov8n.pt を取得し src/poop_detector/mod
 
 ```bash
 # ラズパイ上で
-git clone git@github.com:hidezoh/poop-detector.git ~/poop-detector
-cd ~/poop-detector && ./scripts/install_on_pi.sh
+git clone git@github.com:hidezoh/poopcam.git ~/poopcam
+cd ~/poopcam && ./scripts/install_on_pi.sh
 # yolov8n.onnx を使う場合だけ、PC からコピーする (同梱の poop.onnx は clone で入っている)
-scp src/poop_detector/models/yolov8n.onnx pi@raspberrypi.local:~/poop-detector/src/poop_detector/models/
+scp src/poopcam/models/yolov8n.onnx pi@raspberrypi.local:~/poopcam/src/poopcam/models/
 ```
 
 ### 3. 通知先を設定
@@ -96,16 +98,16 @@ scp src/poop_detector/models/yolov8n.onnx pi@raspberrypi.local:~/poop-detector/s
 
 ```bash
 ./scripts/run_detector.sh --dry-run          # 通知を送らずログで確認
-sudo systemctl start poop-detector           # 常駐
-journalctl -u poop-detector -f               # ログ
+sudo systemctl start poopcam                 # 常駐
+journalctl -u poopcam -f                     # ログ
 ```
 
 ## 使い方
 
 ```bash
-poop-detector                                  # 常時監視 (カメラ)
-poop-detector --dry-run                        # 通知しない
-poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通知テスト
+poopcam                                # 常時監視 (カメラ)
+poopcam --dry-run                      # 通知しない
+poopcam --image sample.jpg --once      # 画像 1 枚で検出 → 通知テスト
 ```
 
 主な設定 (`.env`):
@@ -113,7 +115,7 @@ poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通�
 | 変数 | 既定値 | 説明 |
 |---|---|---|
 | `CAMERA_BACKEND` | `opencv` | `opencv` (USB) / `picamera2` (カメラモジュール) |
-| `MODEL_PATH` | `src/poop_detector/models/yolov8n.onnx` | ONNX モデル |
+| `MODEL_PATH` | `src/poopcam/models/yolov8n.onnx` | ONNX モデル |
 | `TARGET_CLASSES` | `["dog"]` | 通知対象クラス (大文字・小文字を区別)。同梱の `poop.onnx` なら `["Poop"]` |
 | `CONFIDENCE_THRESHOLD` | `0.5` | 信頼度の閾値 |
 | `INPUT_SIZE` | `640` | 推論サイズ (エクスポート時と同じにする) |
@@ -127,7 +129,7 @@ poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通�
 ## 古いスマホを使う方法 (スマホモード)
 
 使わなくなったスマホを窓際などに置いてカメラにします。スマホは**ブラウザで URL を開くだけ**です。
-推論は家の PC / Mac / ラズパイで動かす FastAPI サーバー (`poop-detector-server`) が行い、
+推論は家の PC / Mac / ラズパイで動かす FastAPI サーバー (`poopcam-server`) が行い、
 検出したら LINE / FCM に通知します。
 
 ### 1. サーバーを起動する (PC / Mac / ラズパイ)
@@ -137,7 +139,7 @@ pip install -e ".[server]"
 python training/export_onnx.py          # モデルがまだなければ
 cp .env.example .env                    # LINE / FCM と SERVER_API_TOKEN を設定
 openssl rand -hex 24                    # SERVER_API_TOKEN に使う値を作る
-poop-detector-server                    # http://127.0.0.1:8000 で起動 (--dry-run で通知なし)
+poopcam-server                          # http://127.0.0.1:8000 で起動 (--dry-run で通知なし)
 ```
 
 既定ではこのマシンからしか接続できません (Cloudflare Tunnel はこのマシンから localhost に接続するので、これで動きます)。
@@ -235,7 +237,7 @@ node --test tests/web/detector.test.mjs   # ブラウザ内検出の後処理 (N
 ## ディレクトリ構成
 
 ```
-src/poop_detector/   main.py (ラズパイのループ) / server.py (スマホ用 FastAPI) / pipeline.py (検出〜通知の共通処理)
+src/poopcam/         main.py (ラズパイのループ) / server.py (スマホ用 FastAPI) / pipeline.py (検出〜通知の共通処理)
                      camera.py / detector.py / storage.py / config.py / notify/
 web-camera/          スマホ用 PWA (index.html / app.js / sw.js / manifest)
 training/            学習・ONNX エクスポート
@@ -256,7 +258,7 @@ docs/                ハードウェア・ラズパイのセットアップ
 (全文は [LICENSE](LICENSE))。モデルの学習・変換に使う ultralytics (YOLOv8) が AGPL-3.0 のため、
 それに合わせています。
 
-- **ネットワーク経由で使わせる場合も対象です。** 改変したサーバー (`poop-detector-server`) を
+- **ネットワーク経由で使わせる場合も対象です。** 改変したサーバー (`poopcam-server`) を
   他の人に使わせるときは、その改変版のソースコードを利用者に提供してください。
   自分と家族だけで使う分には、特に何かする必要はありません。
 - **他の人にネットワーク経由で使ってもらう場合**は、PWA の画面下にある「ソースコード」リンクが
@@ -264,6 +266,6 @@ docs/                ハードウェア・ラズパイのセットアップ
   `web-camera/index.html` のリンクを改変版のソースの場所 (自分のフォークなど) に変えてください。
   画面には学習データ (CC BY 4.0) のクレジットも表示しています。消さないでください。
 - 学習済みモデル (`poop.onnx`) は、YOLOv8 (AGPL-3.0) と学習データ (CC BY 4.0) の両方の対象です。
-  リポジトリに含めています (`src/poop_detector/models/poop.onnx`、約 12MB)。
+  リポジトリに含めています (`src/poopcam/models/poop.onnx`、約 12MB)。
   再配布するときは [NOTICE.md](NOTICE.md) の表示を付けてください。
 - 使っているライブラリのライセンスと、学習データのクレジットは [NOTICE.md](NOTICE.md) にまとめています。

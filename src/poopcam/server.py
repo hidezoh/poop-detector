@@ -16,7 +16,7 @@ Cloudflare Tunnel 等で外部公開するなら必ず設定する。
 
 起動:
     pip install -e ".[server]"
-    poop-detector-server            # 既定は 127.0.0.1:8000 (Cloudflare Tunnel から接続する)
+    poopcam-server            # 既定は 127.0.0.1:8000 (Cloudflare Tunnel から接続する)
 """
 
 from __future__ import annotations
@@ -49,8 +49,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from poop_detector.config import Settings, get_settings
-from poop_detector.pipeline import DetectionPipeline, FrameResult
+from poopcam.config import Settings, get_settings
+from poopcam.pipeline import DetectionPipeline, FrameResult
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +184,7 @@ def result_to_json(result: FrameResult, frame: np.ndarray) -> dict[str, Any]:
 
 def create_app(settings: Settings, pipeline: DetectionPipeline,
                web_dir: Path | None = None) -> FastAPI:
-    app = FastAPI(title="poop-detector", version="0.1.0")
+    app = FastAPI(title="poopcam", version="0.1.0")
     token = settings.server_api_token.get_secret_value() if settings.server_api_token else None
     max_bytes = settings.max_upload_bytes
 
@@ -284,8 +284,8 @@ def check_exposure(host: str, settings: Settings) -> None:
 
 
 def create_app_from_settings(settings: Settings | None = None, *, dry_run: bool = False) -> FastAPI:
-    from poop_detector.main import build_detector, build_notifiers
-    from poop_detector.storage import ImageStorage
+    from poopcam.main import build_detector, build_notifiers
+    from poopcam.storage import ImageStorage
 
     s = settings or get_settings()
     pipeline = DetectionPipeline(
@@ -307,7 +307,7 @@ def cli(argv: list[str] | None = None) -> None:
 
     import uvicorn
 
-    from poop_detector.main import setup_logging
+    from poopcam.main import setup_logging
 
     parser = argparse.ArgumentParser(description="スマホカメラ用の検出サーバー")
     parser.add_argument("--host", default=None)

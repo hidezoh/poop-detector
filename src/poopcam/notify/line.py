@@ -16,7 +16,7 @@ from typing import Any
 
 import requests
 
-from poop_detector.notify import Notification
+from poopcam.notify import Notification
 
 PUSH_URL = "https://api.line.me/v2/bot/message/push"
 BROADCAST_URL = "https://api.line.me/v2/bot/message/broadcast"

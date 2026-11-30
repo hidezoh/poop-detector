@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from poop_detector.config import Settings
+from poopcam.config import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,7 @@ class SavedImage:
 
 class ImageStorage:
     def __init__(self, base_dir: Path, max_files: int = 500, s3_bucket: str | None = None,
-                 s3_prefix: str = "poop-detector/", url_expires_sec: int = 86400,
+                 s3_prefix: str = "poopcam/", url_expires_sec: int = 86400,
                  aws_region: str = "ap-northeast-1") -> None:
         self.base_dir = Path(base_dir)
         self.max_files = max_files

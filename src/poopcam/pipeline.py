@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from poop_detector.detector import Detection, Detector, draw_detections
-from poop_detector.notify import Notification, Notifier, send_all
-from poop_detector.storage import ImageStorage, SavedImage
+from poopcam.detector import Detection, Detector, draw_detections
+from poopcam.notify import Notification, Notifier, send_all
+from poopcam.storage import ImageStorage, SavedImage
 
 logger = logging.getLogger(__name__)
 

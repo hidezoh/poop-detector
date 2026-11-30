@@ -1,6 +1,6 @@
 // ブラウザの中だけでフンを検出する (サーバー不要)。
 // ONNX Runtime Web で poop.onnx を動かす。WebGPU が使えれば GPU、なければ WebAssembly (CPU)。
-// 前処理 (letterbox) と後処理 (しきい値・NMS) は src/poop_detector/detector.py と同じ手順。
+// 前処理 (letterbox) と後処理 (しきい値・NMS) は src/poopcam/detector.py と同じ手順。
 //
 // 準備: python scripts/prepare_web.py で web-camera/vendor/ に ONNX Runtime Web とモデルを置く。
 

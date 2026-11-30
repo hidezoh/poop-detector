@@ -1,7 +1,7 @@
 // 古いスマホをペットカメラにする PWA。
 // 検出は 2 通り:
 //  - サーバーで検出: 一定間隔でフレームを JPEG にして送り、返ってきた結果を重ねて表示する
-//    (poop-detector-server と同じオリジンから配信される前提。API は相対パス)
+//    (poopcam-server と同じオリジンから配信される前提。API は相対パス)
 //  - このブラウザの中で検出: ONNX Runtime Web (WebGPU / WebAssembly) で端末内だけで推論する。
 //    サーバー不要・映像は端末の外に出ない。検出したら音とバイブで知らせる
 // - カメラ (getUserMedia) は HTTPS か localhost でしか使えない
