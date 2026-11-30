@@ -25,6 +25,8 @@ const NAMES_URL = "vendor/model.json";
 
 let settings = loadSettings();
 let running = false;
+let starting = false;          // start() の途中 (カメラの許可待ちなど)
+let startId = 0;               // start() と stop() のたびに増やす。止められた start() の続きを止める
 let stream = null;
 let timer = null;
 let inFlight = false;          // 前の結果が返るまで次を送らない (回線・サーバーの詰まり防止)
@@ -156,7 +158,7 @@ settingsDialog.addEventListener("close", async () => {
     token: f.token.value.trim(),
   };
   saveSettings(settings);
-  const wasRunning = running;
+  const wasRunning = running || starting;
   if (wasRunning) await stop();
   // 実行環境を変えたときだけ作り直す (送信間隔などを変えただけなら、モデルを読み直さない)
   if (settings.backend !== previous.backend) await releaseDetector();
@@ -355,8 +357,15 @@ async function tick() {
 // ---------- 画面を消さない (Wake Lock) ----------
 
 async function requestWakeLock() {
+  const id = startId;
   try {
-    wakeLock = await navigator.wakeLock?.request("screen");
+    const lock = await navigator.wakeLock?.request("screen");
+    if (!lock) return;
+    // 取得を待つ間に停止した: 止めたあとも画面が消えなくならないように、すぐ返す
+    if (id !== startId || !running) { await lock.release(); return; }
+    const old = wakeLock;
+    wakeLock = lock;
+    old?.release().catch(() => {});
   } catch { /* 非対応端末: 端末設定で自動ロックをオフにしてもらう */ }
 }
 
@@ -381,7 +390,7 @@ $("upload").addEventListener("change", async (ev) => {
   const file = ev.target.files?.[0];
   ev.target.value = ""; // 同じ画像をもう一度選べるように
   if (!file) return;
-  if (running) await stop();
+  if (running || starting) await stop();
   hideStill();
   still.src = URL.createObjectURL(file);
   try {
@@ -416,30 +425,52 @@ $("upload").addEventListener("change", async (ev) => {
 });
 
 async function start() {
+  if (running || starting) return; // 起動は 1 つだけ (起動中のボタンは「起動を中止」)
+  const id = ++startId;
+  const cancelled = () => id !== startId; // 起動の途中で stop() が呼ばれた
   hideStill();
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     setState("カメラを使うには HTTPS で開いてください", "error");
     return;
   }
+  starting = true;
+  toggleBtn.textContent = "起動を中止";
+  setState("カメラを起動中…", "busy");
+  let media;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    media = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: settings.facing, width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false,
     });
   } catch (e) {
+    if (cancelled()) return;
+    starting = false;
+    toggleBtn.textContent = "監視を開始";
     setState(`カメラを起動できません: ${e.name}`, "error");
     return;
   }
+  if (cancelled()) { media.getTracks().forEach((t) => t.stop()); return; } // 許可を待つ間に中止された
+  stream = media; // ここから先は stop() が解放する
   video.srcObject = stream;
-  await video.play();
+  try {
+    await video.play();
+  } catch (e) {
+    if (cancelled()) return;
+    await stop();
+    setState(`カメラの映像を再生できません: ${e.name}`, "error");
+    return;
+  }
+  if (cancelled()) return;
   audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
   audioCtx.resume?.();
   // サーバーが戻っていれば、ブラウザ内ではなくサーバーで検出する (LINE / FCM に通知できる)
   if (settings.transport !== "browser") await probeServer();
+  if (cancelled()) return;
+  starting = false;
   running = true;
   stage.classList.add("running");
   toggleBtn.textContent = "監視を停止";
-  await requestWakeLock();
+  requestWakeLock();
   if (useBrowser()) {
     setState("モデルを読み込み中…", "busy"); // 初回は約 12MB + ONNX Runtime の読み込みがある
   } else if (settings.transport === "ws") {
@@ -453,6 +484,8 @@ async function start() {
 }
 
 async function stop() {
+  startId++; // 起動の途中なら、その start() の続きを止める
+  starting = false;
   running = false;
   clearTimeout(timer);
   inFlight = false;
@@ -464,7 +497,8 @@ async function stop() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   video.srcObject = null;
-  await wakeLock?.release().catch(() => {});
+  // 解放は待たない (待つ間に次の start() が割り込んで、停止の表示と食い違わないように)
+  wakeLock?.release().catch(() => {});
   wakeLock = null;
   lastResult = null;
   drawOverlay();
@@ -473,7 +507,7 @@ async function stop() {
   setState("停止中");
 }
 
-toggleBtn.addEventListener("click", () => (running ? stop() : start()));
+toggleBtn.addEventListener("click", () => (running || starting ? stop() : start()));
 
 // ---------- PWA ----------
 
