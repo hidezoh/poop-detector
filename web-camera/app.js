@@ -57,6 +57,16 @@ function getDetector() {
   return detectorPromise;
 }
 
+/** 読み込んだ検出器を捨て、ONNX Runtime のメモリを解放する (実行環境を変えたとき)。 */
+async function releaseDetector() {
+  const pending = detectorPromise;
+  detectorPromise = null;
+  if (!pending) return;
+  try {
+    await (await pending).release();
+  } catch { /* 読み込みに失敗していた */ }
+}
+
 /** 検出したときの音 (ユーザー操作の中で AudioContext を作っておく必要がある)。 */
 function beep() {
   if (!audioCtx) return;
@@ -105,6 +115,7 @@ $("settingsBtn").addEventListener("click", () => {
 settingsDialog.addEventListener("close", async () => {
   if (settingsDialog.returnValue !== "save") return;
   const f = settingsForm.elements;
+  const previous = settings;
   settings = {
     cameraId: f.cameraId.value.trim() || DEFAULTS.cameraId,
     interval: Math.max(1, Number(f.interval.value) || DEFAULTS.interval),
@@ -115,8 +126,11 @@ settingsDialog.addEventListener("close", async () => {
     token: f.token.value.trim(),
   };
   saveSettings(settings);
-  detectorPromise = null; // 実行環境を変えたときに作り直す
-  if (running) { await stop(); await start(); } // 設定を反映して再起動
+  const wasRunning = running;
+  if (wasRunning) await stop();
+  // 実行環境を変えたときだけ作り直す (送信間隔などを変えただけなら、モデルを読み直さない)
+  if (settings.backend !== previous.backend) await releaseDetector();
+  if (wasRunning) await start(); // 設定を反映して再起動
 });
 
 // ---------- 状態表示 ----------

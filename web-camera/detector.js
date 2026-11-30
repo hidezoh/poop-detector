@@ -198,10 +198,26 @@ export class BrowserDetector {
     this.canvas.width = this.canvas.height = INPUT_SIZE;
     this.ctx = this.canvas.getContext("2d", { willReadFrequently: true });
     this.input = new Float32Array(3 * INPUT_SIZE * INPUT_SIZE);
+    this.idle = Promise.resolve(); // 実行中の推論がすべて終わると解決する (release() が待つ)
   }
 
   /** source (video / img / canvas) の 1 枚を検出する。box は source の座標。 */
-  async detect(source, sw, sh) {
+  detect(source, sw, sh) {
+    const run = this._detect(source, sw, sh);
+    this.idle = this.idle.then(() => run).then(() => {}, () => {});
+    return run;
+  }
+
+  /**
+   * セッションが持つ WebAssembly / GPU のメモリを解放する。実行中の推論は終わるまで待つ。
+   * 解放したあとの detect() は失敗するので、新しい BrowserDetector を作り直すこと。
+   */
+  async release() {
+    await this.idle;
+    await this.session.release();
+  }
+
+  async _detect(source, sw, sh) {
     const started = performance.now();
     const lb = letterboxInfo(sw, sh);
     const { ctx } = this;
