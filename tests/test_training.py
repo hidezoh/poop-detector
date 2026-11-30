@@ -64,27 +64,73 @@ def test_original_name_strips_roboflow_suffix():
     assert original_name("plain.jpg") == "plain.jpg"
 
 
+def make_images(image_dir: Path, label_dir: Path, originals: range, copies: int = 3) -> None:
+    """元写真ごとに Roboflow の拡張コピー (xxx.rf.<hash>.jpg) とラベルを作る。"""
+    image_dir.mkdir(parents=True, exist_ok=True)
+    label_dir.mkdir(parents=True, exist_ok=True)
+    for i in originals:
+        for k in range(copies):
+            stem = f"IMG_{i:03d}_jpg.rf.{k:02d}abc"
+            (image_dir / f"{stem}.jpg").write_bytes(b"x")
+            (label_dir / f"{stem}.txt").write_text("1 0.5 0.5 0.1 0.1\n")
+
+
+def originals_in(split_dir: Path) -> set[str]:
+    from train import original_name
+
+    return {original_name(p.name) for p in (split_dir / "images").iterdir()}
+
+
 def test_group_split_keeps_augmented_copies_together(tmp_path):
     from train import group_split
 
     train = tmp_path / "train"
-    (train / "images").mkdir(parents=True)
-    (train / "labels").mkdir(parents=True)
-    # 元写真 20 枚、それぞれに拡張コピーが 3 枚ずつ
-    for i in range(20):
-        for k in range(3):
-            stem = f"IMG_{i:03d}_jpg.rf.{k:02d}abc"
-            (train / "images" / f"{stem}.jpg").write_bytes(b"x")
-            (train / "labels" / f"{stem}.txt").write_text("1 0.5 0.5 0.1 0.1\n")
+    make_images(train / "images", train / "labels", range(20))  # 元写真 20 枚 × 拡張 3 枚
 
-    tr, va = group_split(train, tmp_path / "out", val_fraction=0.2, seed=1)
+    tr, va = group_split(train / "images", tmp_path / "out", val_fraction=0.2, seed=1)
 
-    def originals(d):
-        return {original_name(p.name) for p in (d / "images").iterdir()}
-
-    def original_name(n):
-        return n.split(".rf.")[0]
-
-    assert originals(tr).isdisjoint(originals(va))  # 同じ元写真が両方に入らない
+    assert originals_in(tr).isdisjoint(originals_in(va))  # 同じ元写真が両方に入らない
     assert len(list((va / "images").iterdir())) == len(list((va / "labels").iterdir()))
     assert 0 < len(list((va / "images").iterdir())) < 60
+
+
+def test_group_split_rebuilds_previous_split(tmp_path):
+    """画像を足して分け直しても、前回の分割の画像が残って train と val の両方に入らない。"""
+    from train import group_split
+
+    train = tmp_path / "train"
+    out = tmp_path / "out"
+    make_images(train / "images", train / "labels", range(20))
+    group_split(train / "images", out)
+    make_images(train / "images", train / "labels", range(20, 30))  # 10 枚足す
+
+    tr, va = group_split(train / "images", out)
+
+    assert originals_in(tr).isdisjoint(originals_in(va))
+    assert len(originals_in(tr) | originals_in(va)) == 30
+    total = len(list((tr / "images").iterdir())) + len(list((va / "images").iterdir()))
+    assert total == 90
+
+
+def test_label_dir_for_both_layouts(tmp_path):
+    from train import label_dir_for
+
+    assert label_dir_for(tmp_path / "ds/train/images") == tmp_path / "ds/train/labels"
+    assert label_dir_for(tmp_path / "ds/images/train") == tmp_path / "ds/labels/train"
+    with pytest.raises(ValueError):
+        label_dir_for(tmp_path / "ds/train")
+
+
+def test_makes_val_split_for_images_train_layout(tmp_path):
+    """images/train + labels/train 形式で検証用データがないときも、元写真単位で分けて作る。"""
+    root = tmp_path / "ds"
+    make_images(root / "images/train", root / "labels/train", range(20))
+    data = root / "data.yaml"
+    data.write_text(yaml.safe_dump({"train": "images/train", "names": ["poop"]}))
+
+    fixed = yaml.safe_load(prepare_data_yaml(data, tmp_path / "out").read_text())
+
+    train_dir, val_dir = Path(fixed["train"]).parent, Path(fixed["val"]).parent
+    assert originals_in(train_dir).isdisjoint(originals_in(val_dir))
+    val_images = list((val_dir / "images").iterdir())
+    assert len(list((val_dir / "labels").iterdir())) == len(val_images) > 0
