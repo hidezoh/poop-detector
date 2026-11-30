@@ -50,6 +50,18 @@
 
 ### 1. モデルを用意する (PC で)
 
+**同梱のフン検出モデルを使うなら、この手順は要りません。** リポジトリに入っている
+`src/poop_detector/models/poop.onnx` を使うように、`.env` を次のようにします
+(クラス名は大文字・小文字を区別します。`Home` は通知の対象にしません)。
+
+```dotenv
+MODEL_PATH=src/poop_detector/models/poop.onnx
+TARGET_CLASSES=["Poop"]
+```
+
+COCO の `dog` で代用する初期設定のまま試すときは、`yolov8n.onnx` を作ります
+(ultralytics が要るので PC で行います)。
+
 ```bash
 git clone git@github.com:hidezoh/poop-detector.git && cd poop-detector
 python -m venv .venv && source .venv/bin/activate
@@ -65,7 +77,7 @@ python training/export_onnx.py   # yolov8n.pt を取得し src/poop_detector/mod
 # ラズパイ上で
 git clone git@github.com:hidezoh/poop-detector.git ~/poop-detector
 cd ~/poop-detector && ./scripts/install_on_pi.sh
-# PC からモデルをコピー
+# yolov8n.onnx を使う場合だけ、PC からコピーする (同梱の poop.onnx は clone で入っている)
 scp src/poop_detector/models/yolov8n.onnx pi@raspberrypi.local:~/poop-detector/src/poop_detector/models/
 ```
 
@@ -102,7 +114,7 @@ poop-detector --image sample.jpg --once        # 画像 1 枚で検出 → 通�
 |---|---|---|
 | `CAMERA_BACKEND` | `opencv` | `opencv` (USB) / `picamera2` (カメラモジュール) |
 | `MODEL_PATH` | `src/poop_detector/models/yolov8n.onnx` | ONNX モデル |
-| `TARGET_CLASSES` | `["dog"]` | 通知対象クラス。学習後は `["poop"]` |
+| `TARGET_CLASSES` | `["dog"]` | 通知対象クラス (大文字・小文字を区別)。同梱の `poop.onnx` なら `["Poop"]` |
 | `CONFIDENCE_THRESHOLD` | `0.5` | 信頼度の閾値 |
 | `INPUT_SIZE` | `640` | 推論サイズ (エクスポート時と同じにする) |
 | `DETECTION_INTERVAL_SEC` | `1.0` | 推論間隔 |

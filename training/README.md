@@ -105,7 +105,8 @@ python training/export_onnx.py --weights training/runs/poop/weights/best.pt --ou
 scp src/poop_detector/models/poop.onnx pi@raspberrypi.local:~/poop-detector/src/poop_detector/models/
 ```
 
-ラズパイの `.env` を変更してサービスを再起動します。
+ラズパイの `.env` を変更してサービスを再起動します。`TARGET_CLASSES` は `data.yaml` の `names` と
+同じ綴りにします (大文字・小文字も区別。上の例の `data.yaml` なら `poop`、Roboflow の Dog Poop なら `Poop`)。
 
 ```dotenv
 MODEL_PATH=src/poop_detector/models/poop.onnx
