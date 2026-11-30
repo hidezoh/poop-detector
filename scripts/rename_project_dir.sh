@@ -13,7 +13,7 @@
 #   1. 事前の確認   動いているプロセス、今いる場所、Git の状態、リモート URL、Orca への接続
 #   2. Orca から隠す        orca repo hide   (Orca の CLI には削除コマンドがないため、隠す)
 #   3. 名前を変える          mv
-#   4. 後始末       git worktree の修復、.venv の作り直し、旧パスの記述の検索
+#   4. 後始末       git worktree の修復、.venv の作り直し (入れていた extras も引き継ぐ)、旧パスの記述の検索
 #   5. Claude の履歴を新しい名前の場所へ移す (~/.claude と Orca のプロファイル)
 #   6. Orca に新しい場所を登録する   orca repo add --path
 #   7. 動作の確認
@@ -32,6 +32,8 @@ SKIP_ORCA=0
 SKIP_CLAUDE=0
 SKIP_VENV=0
 VERIFY=0
+EXTRAS_OPT=""
+VERIFY_FAILED=0    # 確認が失敗しても、改名はすでに済んでいる。最後まで進み、終了コードだけ 1 にする
 
 PROG="${RENAME_PROJECT_DIR_REEXEC:-$(basename "$0")}"
 STARTED=0          # 実際に変更を始めたら 1
@@ -60,6 +62,8 @@ Claude の履歴の引っ越しを含む。Orca の外のターミナルで、Cl
   --skip-orca         Orca の「隠す」「登録」をしない
   --skip-claude-data  Claude の履歴を移さない
   --skip-venv         .venv を作り直さない
+  --extras LIST       .venv に入れる追加の依存 (pyproject の extras をカンマ区切りで。none で何も入れない)。
+                      省略すると、今の .venv に入っているものを調べて引き継ぐ (dev は常に入れる)
   --verify            最後に pytest を実行する
   -h, --help          この説明を表示する
 
@@ -81,6 +85,7 @@ while [ $# -gt 0 ]; do
     --skip-orca) SKIP_ORCA=1; shift ;;
     --skip-claude-data) SKIP_CLAUDE=1; shift ;;
     --skip-venv) SKIP_VENV=1; shift ;;
+    --extras) [ $# -ge 2 ] || die "--extras には名前をカンマ区切りで指定してください (例: dev,training,s3)"; EXTRAS_OPT=$2; shift 2 ;;
     --verify) VERIFY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "知らない引数です: $1 (--help で使い方を表示)" ;;
@@ -94,6 +99,8 @@ abspath() {
   while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
   printf '%s' "$p"
 }
+
+case "$EXTRAS_OPT" in *[!A-Za-z0-9._,-]*) die "--extras に使えない文字があります: $EXTRAS_OPT" ;; esac
 
 OLD_DIR=$(abspath "$OLD_DIR")
 NEW_DIR=$(abspath "$NEW_DIR")
@@ -171,6 +178,50 @@ claude_roots() {
   for d in "$HOME/Library/Application Support/orca/claude-profiles"/*/home/projects; do
     if [ -d "$d" ]; then printf '%s\n' "$d"; fi
   done
+}
+
+# プロジェクトの extras のうち、Python $1 の環境に入っているものをカンマ区切りで表示する (なければ空)。
+# editable install のメタデータ (direct_url.json) で旧・新どちらかのパスを指すパッケージを探し、
+# extras ごとに「必要なパッケージがすべて入っている」ものを選ぶ。見つからなければ終了コード 3。
+# 目安なので、環境マーカー付きの依存などは取りこぼすことがある (その場合は --extras で指定する)。
+detect_extras() {
+  "$1" -I - "$OLD_DIR" "$NEW_DIR" <<'PYEOF'
+import json
+import re
+import sys
+from importlib import metadata
+from urllib.parse import unquote
+
+
+def norm(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+where = {p.rstrip("/") for p in sys.argv[1:]}
+installed = set()
+mine = None
+for d in metadata.distributions():
+    name = d.metadata["Name"]
+    if not name:
+        continue
+    installed.add(norm(name))
+    try:
+        url = unquote(json.loads(d.read_text("direct_url.json") or "{}").get("url", ""))
+    except Exception:
+        continue
+    if url.startswith("file://") and url[7:].rstrip("/") in where:
+        mine = d
+if mine is None:
+    sys.exit(3)
+own = norm(mine.metadata["Name"])
+need = {norm(e): set() for e in (mine.metadata.get_all("Provides-Extra") or [])}
+for req in mine.requires or []:
+    m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", req)
+    em = re.search(r"extra\s*==\s*['\"]([^'\"]+)['\"]", req)
+    if m and em and norm(m.group(1)) != own and norm(em.group(1)) in need:
+        need[norm(em.group(1))].add(norm(m.group(1)))
+print(",".join(sorted(e for e, pkgs in need.items() if pkgs and pkgs <= installed)))
+PYEOF
 }
 
 # Orca に登録されたプロジェクトのうち、パスが $1 のものの id を表示する (なければ何も表示しない)
@@ -329,18 +380,74 @@ fi
 step "4. 改名に伴う後始末"
 
 # 4-1. リンクした git worktree の接続を直す
-worktrees=$(git -C "$CUR_DIR" worktree list --porcelain 2>/dev/null | grep -c '^worktree ' || true)
-if [ "${worktrees:-0}" -gt 1 ]; then
-  note "リンクした worktree が $((worktrees - 1)) 件あります。接続を直します"
-  run git -C "$NEW_DIR" worktree repair
+# 本体と、旧ディレクトリの中にある worktree の両方が動くと、引数なしの git worktree repair は
+# 成功を返しても入れ子の worktree を直さない。入れ子の新しいパスを渡す必要がある。
+# mv のあとの worktree list には旧パスが残っているので、そこから新しいパスを求める。
+linked=0
+nested_new=()
+first=1
+while IFS= read -r line; do
+  case "$line" in
+    "worktree "*)
+      wt=${line#worktree }
+      if [ "$first" -eq 1 ]; then first=0; continue; fi   # 最初は本体
+      linked=$((linked + 1))
+      case "$wt" in
+        "$OLD_DIR"/*) nested_new+=("$NEW_DIR${wt#"$OLD_DIR"}") ;;
+        "$NEW_DIR"/*) nested_new+=("$wt") ;;
+      esac ;;
+  esac
+done < <(git -C "$CUR_DIR" worktree list --porcelain 2>/dev/null || true)
+
+if [ "$linked" -gt 0 ]; then
+  note "リンクした worktree が ${linked} 件あります (うち旧ディレクトリの中は ${#nested_new[@]} 件)。接続を直します"
+  run git -C "$NEW_DIR" worktree repair ${nested_new[@]+"${nested_new[@]}"}
+  if [ "$DRY_RUN" -eq 0 ]; then
+    # repair は成功を返しても直っていないことがあるので、実際に開けるか確かめる
+    wt=""
+    while IFS= read -r line; do
+      case "$line" in
+        "worktree "*)
+          wt=${line#worktree }
+          if [ -e "$wt" ] && ! git -C "$wt" rev-parse --git-dir >/dev/null 2>&1; then
+            warn "worktree の接続が壊れたままです: $wt"
+            VERIFY_FAILED=1
+          fi ;;
+        prunable*)
+          warn "worktree のディレクトリが見つかりません: $wt (不要なら git worktree prune で消せます)" ;;
+      esac
+    done < <(git -C "$NEW_DIR" worktree list --porcelain 2>/dev/null || true)
+  fi
 else
   note "リンクした worktree はありません (git worktree repair は不要)"
 fi
 
 # 4-2. .venv の作り直し (shebang と editable install の .pth に絶対パスが入っているため、移すと壊れる)
 if [ "$SKIP_VENV" -eq 1 ]; then
-  note "(--skip-venv のため省略) 後で: cd $NEW_DIR && uv venv && uv pip install -e '.[dev]'"
+  note "(--skip-venv のため省略) 後で: cd $NEW_DIR && uv venv && uv pip install -e '.[dev]' (training や s3 を使っていたならそれも)"
 else
+  # 追加の依存 (extras): .[dev] だけを入れ直すと、入れていた s3 / training などが消える。
+  # 作り直す前の .venv に何が入っているかを調べて、引き継ぐ
+  if [ -n "$EXTRAS_OPT" ]; then
+    extras=$EXTRAS_OPT
+    if [ "$extras" = none ]; then extras=""; fi
+    note "追加の依存 (--extras で指定): ${extras:-なし}"
+  else
+    detected=""
+    if [ ! -x "$CUR_DIR/.venv/bin/python" ]; then
+      note "今の .venv はありません。追加の依存は dev だけを入れます"
+    elif detected=$(detect_extras "$CUR_DIR/.venv/bin/python" 2>/dev/null); then
+      note "今の .venv に入っている追加の依存: ${detected:-なし}"
+    else
+      detected=""
+      warn "今の .venv から追加の依存を調べられませんでした。dev だけを入れます (足りなければ --extras dev,training,s3 のように指定して、もう一度実行してください)"
+    fi
+    extras=$(printf '%s\n' dev ${detected//,/ } | awk '!seen[$0]++' | tr '\n' ',' | sed 's/,$//')
+    note "入れる追加の依存: $extras"
+  fi
+  ext_suffix=""
+  if [ -n "$extras" ]; then ext_suffix="[$extras]"; fi
+
   py_ver=""
   if [ -f "$CUR_DIR/.venv/pyvenv.cfg" ]; then
     py_ver=$(sed -n 's/^version_info = \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' "$CUR_DIR/.venv/pyvenv.cfg" | head -1)
@@ -353,11 +460,11 @@ else
     if [ -n "$py_ver" ]; then uv_venv+=(--python "$py_ver"); fi
     run "${uv_venv[@]}"
     # --python で入れ先を決める (--directory は "." を新しいディレクトリにする)
-    run uv --directory "$NEW_DIR" pip install --python "$NEW_DIR/.venv/bin/python" -e ".[dev]"
+    run uv --directory "$NEW_DIR" pip install --python "$NEW_DIR/.venv/bin/python" -e ".$ext_suffix"
   else
     warn "uv がないので python3 -m venv で作ります"
     run python3 -m venv "$NEW_DIR/.venv"
-    run "$NEW_DIR/.venv/bin/pip" install -e "$NEW_DIR[dev]"
+    run "$NEW_DIR/.venv/bin/pip" install -e "$NEW_DIR$ext_suffix"
   fi
 fi
 
@@ -426,7 +533,6 @@ fi
 # ---------- 7. 動作の確認 ----------
 
 step "7. 動作の確認"
-VERIFY_FAILED=0   # 確認が失敗しても、改名はすでに済んでいる。最後まで進み、終了コードだけ 1 にする
 if [ "$DRY_RUN" -eq 1 ]; then
   note "(dry-run のため省略)"
 else
