@@ -74,10 +74,20 @@ class FrameResult:
     inference_ms: float = 0.0
 
 
+# 通知の文面に出すときの名前。クラス名 (TARGET_CLASSES と照合する) はそのままにして、
+# 表示だけ変える。ここにないクラス (別のモデルの dog など) は、クラス名のまま出す。
+# PWA (web-camera/app.js の DISPLAY_LABELS) と同じ
+DISPLAY_LABELS = {"Poop": "💩"}
+
+
+def display_label(label: str) -> str:
+    return DISPLAY_LABELS.get(label, label)
+
+
 def format_notification(detections: list[Detection], labels: set[str],
                         source: str | None = None) -> Notification:
     hits = [d for d in detections if d.label in labels]
-    summary = ", ".join(f"{d.label} ({d.confidence:.0%})" for d in hits)
+    summary = ", ".join(f"{display_label(d.label)} ({d.confidence:.0%})" for d in hits)
     where = f" [{source}]" if source else ""
     return Notification(
         title="🐶 フンを検出しました",

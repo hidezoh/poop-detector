@@ -29,6 +29,10 @@ const AUTO_MAX_SIDE = { file: 3840, camera: 960 };
 // 超えたら縮めて作り直す
 const UPLOAD_LIMIT_BYTES = 4 * 1024 * 1024;
 const MIN_SIDE = 640;
+// 画面に出すときの名前。クラス名 (通知の判定に使う) はそのままにして、表示だけ変える。
+// ここにないクラスは、クラス名のまま出す。サーバーの通知文 (pipeline.DISPLAY_LABELS) と同じ
+const DISPLAY_LABELS = { Poop: "💩" };
+const displayLabel = (label) => DISPLAY_LABELS[label] ?? label;
 const MODEL_URL = "vendor/model.onnx";
 const NAMES_URL = "vendor/model.json";
 
@@ -215,8 +219,8 @@ function showResult(r, elapsedMs) {
   if (r.notified.length) {
     const last = $("last");
     last.textContent = fileVideo
-      ? `🔔 動画の ${formatTime(r.videoTime)} で、通知の条件を満たしました (確認用なので送っていません): ${r.notified.join(", ")}`
-      : `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.join(", ")}`;
+      ? `🔔 動画の ${formatTime(r.videoTime)} で、通知の条件を満たしました (確認用なので送っていません): ${r.notified.map(displayLabel).join(", ")}`
+      : `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.map(displayLabel).join(", ")}`;
     last.className = "alert";
     navigator.vibrate?.([200, 100, 200]);
     if (r.local) beep();
@@ -259,7 +263,7 @@ function drawOverlay() {
     const color = r.notified.includes(d.label) ? "#ff5a4e" : "#e8a33d";
     ctx.strokeStyle = color;
     ctx.strokeRect(x, y, bw, bh);
-    const label = `${d.label} ${(d.confidence * 100).toFixed(0)}%`;
+    const label = `${displayLabel(d.label)} ${(d.confidence * 100).toFixed(0)}%`;
     const tw = ctx.measureText(label).width + 10;
     const tx = Math.max(0, Math.min(x, w - tw)); // 画面端でラベルが切れないように
     const ty = y > 22 ? y - 22 : y;

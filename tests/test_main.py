@@ -8,7 +8,7 @@ import pytest
 from poopcam.config import Settings
 from poopcam.detector import Detection
 from poopcam.main import run
-from poopcam.pipeline import DetectionPipeline, NotificationGate
+from poopcam.pipeline import DetectionPipeline, NotificationGate, format_notification
 from poopcam.storage import ImageStorage
 
 
@@ -79,6 +79,13 @@ def test_run_once_saves_and_notifies(tmp_path):
     n = notifier.sent[0]
     assert "dog" in n.message
     assert n.image_path.exists()
+
+
+def test_notification_shows_poop_as_emoji_and_other_labels_as_is():
+    dets = [Detection("Poop", 0.81, (0, 0, 10, 10)), Detection("dog", 0.9, (0, 0, 10, 10)),
+            Detection("Home", 0.7, (0, 0, 10, 10))]
+    n = format_notification(dets, {"Poop", "dog"}, source="garden")
+    assert n.message.endswith("[garden] に検出: 💩 (81%), dog (90%)")  # 対象外の Home は出さない
 
 
 def test_run_dry_run_does_not_notify(tmp_path):
