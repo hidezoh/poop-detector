@@ -75,7 +75,8 @@ def setup_logging(s: Settings) -> None:
 
 def run(settings: Settings, camera: Camera, detector: AnyDetector, notifiers: list[Notifier],
         storage: ImageStorage, stop_event: threading.Event, *, once: bool = False,
-        dry_run: bool = False) -> None:
+        dry_run: bool = False) -> bool:
+    """カメラから一定間隔で検出する。1 コマでも処理できたら True を返す。"""
     pipeline = DetectionPipeline(
         detector, notifiers, storage, settings.cooldown_sec,
         1 if once else settings.min_consecutive_hits, dry_run=dry_run,
@@ -84,16 +85,21 @@ def run(settings: Settings, camera: Camera, detector: AnyDetector, notifiers: li
     logger.info("監視を開始: 対象=%s 間隔=%.1fs クールダウン=%.0fs",
                 sorted(detector.target_classes or []), settings.detection_interval_sec,
                 settings.cooldown_sec)
+    processed = False
     while not stop_event.is_set():
         started = time.monotonic()
         frame = camera.read()
         if frame is not None:
             pipeline.process(frame)
+            processed = True
+        elif once:
+            logger.error("カメラからコマを取得できませんでした (--once)")
         if once:
             break
         elapsed = time.monotonic() - started
         stop_event.wait(max(0.0, settings.detection_interval_sec - elapsed))
     logger.info("監視を終了します")
+    return processed
 
 
 def cli(argv: list[str] | None = None) -> None:
@@ -113,11 +119,14 @@ def cli(argv: list[str] | None = None) -> None:
     detector = build_detector(settings)
     camera = ImageFileCamera(args.image) if args.image else open_camera(settings)
     try:
-        run(settings, camera, detector, [] if args.dry_run else build_notifiers(settings),
-            ImageStorage.from_settings(settings), stop_event,
-            once=args.once, dry_run=args.dry_run)
+        processed = run(settings, camera, detector,
+                        [] if args.dry_run else build_notifiers(settings),
+                        ImageStorage.from_settings(settings), stop_event,
+                        once=args.once, dry_run=args.dry_run)
     finally:
         camera.close()
+    if args.once and not processed:
+        raise SystemExit(1)  # 1 コマも処理できなかったのに、成功で終わらない
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 import threading
 
 import numpy as np
+import pytest
 
 from poopcam.config import Settings
 from poopcam.detector import Detection
@@ -144,3 +145,83 @@ def test_storage_keeps_max_files(tmp_path):
     for _ in range(4):
         storage.save(img, "dog")
     assert len(list(tmp_path.glob("*/*.jpg"))) == 2
+
+
+class NoFrameCamera:
+    def read(self):
+        return None
+
+    def close(self):
+        pass
+
+
+def test_run_once_reports_when_no_frame_was_processed(tmp_path, caplog):
+    notifier = RecordingNotifier()
+    processed = run(Settings(_env_file=None), NoFrameCamera(), StubDetector(), [notifier],
+                    ImageStorage(tmp_path), threading.Event(), once=True)
+    assert processed is False and notifier.sent == []
+    assert "コマを取得できませんでした" in caplog.text
+
+
+def test_run_once_returns_true_when_a_frame_was_processed(tmp_path):
+    assert run(Settings(_env_file=None), StubCamera(), StubDetector(), [],
+               ImageStorage(tmp_path), threading.Event(), once=True, dry_run=True) is True
+
+
+def test_cli_once_fails_when_the_camera_gives_nothing(tmp_path, monkeypatch):
+    # 1 コマも処理できなかったのに、成功 (終了コード 0) で終わらない (Codex の指摘)
+    import poopcam.main as m
+
+    monkeypatch.setattr(m, "get_settings", lambda: Settings(_env_file=None, storage_dir=tmp_path))
+    monkeypatch.setattr(m, "build_detector", lambda s: StubDetector())
+    monkeypatch.setattr(m, "open_camera", lambda s: NoFrameCamera())
+    monkeypatch.setattr(m.signal, "signal", lambda *a: None)
+    with pytest.raises(SystemExit) as e:
+        m.cli(["--once", "--dry-run"])
+    assert e.value.code == 1
+
+
+def test_a_stalled_rtsp_stream_does_not_add_up_consecutive_hits(tmp_path):
+    """映像が止まり、同じ 1 コマしかないとき、「3 回続けて検出」にならない (Codex の指摘)。
+
+    以前は read() が同じコマを返し続け、1 コマの誤検出で通知が出ていた。
+    """
+    from poopcam.camera import RtspCamera
+
+    class OneFrame:
+        def __init__(self):
+            self.reads = [(True, np.zeros((48, 64, 3), dtype=np.uint8))]
+
+        def isOpened(self):  # noqa: N802
+            return True
+
+        def read(self):
+            return self.reads.pop(0) if self.reads else (False, None)
+
+        def release(self):
+            pass
+
+    camera = RtspCamera("rtsp://cam/stream", capture_factory=lambda _u: OneFrame(),
+                        autostart=False, frame_wait_sec=0, first_frame_wait_sec=0)
+    camera.step()                                   # 1 コマだけ届いて、映像が止まった
+    stop = threading.Event()
+
+    class StopAfter:
+        """5 回読んだら監視を止める。"""
+
+        def __init__(self):
+            self.count = 0
+
+        def read(self):
+            self.count += 1
+            if self.count >= 5:
+                stop.set()
+            return camera.read()
+
+        def close(self):
+            camera.close()
+
+    notifier = RecordingNotifier()
+    run(Settings(_env_file=None, detection_interval_sec=0.01, min_consecutive_hits=3),
+        StopAfter(), StubDetector(), [notifier], ImageStorage(tmp_path), stop)
+    assert notifier.sent == []
