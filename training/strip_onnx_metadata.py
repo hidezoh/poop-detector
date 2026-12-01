@@ -5,9 +5,10 @@
 
 ultralytics がエクスポートした ONNX には、学習したときのファイルの場所 (例: /Users/<ユーザー名>/...)
 が description に入る。モデルを公開する前に、このスクリプトで消す。
-絶対パスは、最後の名前 (ファイル名) だけにする。クラス名 (names) など、detector.py が読む
-メタデータはそのまま残す。消したあとも、ファイル全体にパスらしい文字列が残っていないかを確かめ、
-残っていれば書き出さずに終了コード 1 で終わる。
+絶対パスは、最後の名前 (ファイル名) だけにする。ホームフォルダ (/Users/<名前> など) の名前は、
+空白が入っていても丸ごと消す。クラス名 (names) など、detector.py が読むメタデータはそのまま残す。
+消したあとは、消すときより厳しい判定で、モデルの中のすべての文字列 (ノード名なども) と、
+書き出すバイト列全体を確かめ、パスが残っていれば書き出さずに終了コード 1 で終わる。
 
 onnx パッケージだけで動く (ultralytics も PyTorch も要らない)。
 """
@@ -19,28 +20,61 @@ import os
 import re
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import onnx
+from google.protobuf.message import Message
 
-# 絶対パス (macOS / Linux / Windows)。空白・引用符・括弧の手前までを 1 つのパスとして扱う。
-# 先頭の (?<!...) で、URL の一部を取り違えないようにする
-# (https:// の s:/ をドライブ文字と、https://host/home/x の /home/ をパスの始まりと見ない)
+# パスの始まりの手前に来てはいけない文字。URL の一部をパスと取り違えないため
+# (https:// の s:/ をドライブ文字と、https://host/home/x・https://home/x・https://h//home/x の
+# /home/ をパスの始まりと見ない)。file:///Users/... は、scrub() が別に扱う
+_START = r"(?<![A-Za-z0-9_.\-/~])"
+# ホームフォルダ。名前に空白が入っていても、次の区切り (/ か \) までを名前として丸ごと扱う
+_HOME = (r"(?:/(?:Users|home)/|[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/])"
+         r"[^\\/\r\n'\"]+")
+# そのほかの絶対パスの始まり (macOS / Linux / Windows のドライブ)
+_OTHER = r"(?:/(?:root|private|var|tmp|opt|mnt|Volumes)/|[A-Za-z]:[\\/](?![\\/]))"
+# パスの続き。空白・引用符・括弧の手前まで
+_REST = r"[^\s'\",)\]}]*"
 ABS_PATH = re.compile(
-    r"(?<![A-Za-z0-9_.\-/~])"
-    r"(?:/(?:Users|home|root|private|var|tmp|opt|mnt|Volumes)/|[A-Za-z]:[\\/](?![\\/]))"
-    r"[^\s'\",)\]}]+"
-)
-# 消したあとも残っていたら、書き出さない文字列
-LEFTOVERS = (b"/Users/", b"/home/", b"/Volumes/", b"C:\\Users", b"C:/Users")
+    rf"{_START}(?:(?P<home>{_HOME})(?P<after>[\\/]{_REST})?|{_OTHER}{_REST})", re.IGNORECASE)
+# file:// の URL (直後にパスが続くもの)。直後に目印を入れて、そこからパスとして判定させる
+FILE_URL = re.compile(r"(?<![A-Za-z0-9+.\-])file://(?=/)", re.IGNORECASE)
+_FILE_MARK = "﷐"  # 文字として使われない符号位置
+
+# ---- 最後の確認 (消すときより厳しくする。取りこぼしを書き出さないため) ----
+# URL (https:// など。ローカルのパスを指す file:// は除く) の部分だけは、パスの確認から外す
+_URL = r"(?<![a-z0-9+.\-])(?!file:)[a-z][a-z0-9+.\-]*://[^\s'\"<>)\]}]*"
+URL_IN_TEXT = re.compile(_URL, re.IGNORECASE)
+URL_IN_BYTES = re.compile(_URL.encode(), re.IGNORECASE)
+# パスの目印。手前の文字に関係なく、大文字・小文字も区別せずに探す
+STRICT_PATH = re.compile(
+    r"/(?:users|home|root|private|var|tmp|opt|mnt|volumes)/|(?<![a-z0-9])[a-z]:[\\/]"
+    r"|\\users\\|documents and settings", re.IGNORECASE)
+# 書き出すバイト列全体 (重みの数値も含む) で探す、ユーザー名につながる目印。
+# 7 文字以上なので、重みの数値が偶然これと同じ並びになることは、まずない
+USER_MARKERS = (b"/users/", b"/home/", b"/volumes/", b"\\users\\", b"documents and settings")
+
+
+def _last_name(path: str) -> str:
+    return re.split(r"[\\/]", path.rstrip("\\/"))[-1]
 
 
 def scrub(text: str) -> str:
-    """文字列の中の絶対パスを、最後の名前 (ファイル名) だけにする。"""
-    def last_name(m: re.Match[str]) -> str:
-        return re.split(r"[\\/]", m.group(0).rstrip("\\/"))[-1]
+    """文字列の中の絶対パスを、最後の名前 (ファイル名) だけにする。
 
-    return ABS_PATH.sub(last_name, text)
+    ホームフォルダの名前 (ユーザー名) は残さない。
+    """
+    def replace(m: re.Match[str]) -> str:
+        if m.group("home") is not None:
+            after = (m.group("after") or "").strip("\\/")
+            return _last_name(after) if after else "<path>"  # /Users/<名前> だけなら名前も残さない
+        return _last_name(m.group(0))
+
+    # file:///Users/... の中は、ローカルのパスそのものなので消す。ほかの URL の中は消さない
+    marked = FILE_URL.sub(lambda m: m.group(0) + _FILE_MARK, text)
+    return ABS_PATH.sub(replace, marked).replace(_FILE_MARK, "")
 
 
 def strip_metadata(model: onnx.ModelProto) -> list[str]:
@@ -59,9 +93,37 @@ def strip_metadata(model: onnx.ModelProto) -> list[str]:
     return changed
 
 
-def leftovers(data: bytes) -> list[str]:
-    """data (ONNX ファイルの中身) に残っている、パスらしい文字列。"""
-    return [needle.decode() for needle in LEFTOVERS if needle in data]
+def strings_in(message: Message) -> Iterator[tuple[str, str]]:
+    """モデルの中のすべての文字列 (項目の名前, 値)。
+
+    重みの数値 (raw_data) は文字列ではないので除く。
+    """
+    for field, value in message.ListFields():
+        repeated = getattr(field, "is_repeated", None)
+        if repeated is None:  # 古い protobuf
+            repeated = field.label == field.LABEL_REPEATED
+        for item in value if repeated else [value]:
+            if field.type == field.TYPE_MESSAGE:
+                yield from strings_in(item)
+            elif field.type == field.TYPE_STRING:
+                yield field.full_name, item
+            elif field.type == field.TYPE_BYTES and field.name != "raw_data":
+                yield field.full_name, item.decode("utf-8", "replace")
+
+
+def leftovers(model: onnx.ModelProto) -> list[str]:
+    """消したあとも、パスらしい文字列が残っている項目の名前。
+
+    消すときより厳しく判定する (手前の文字や大文字・小文字に関係なく探す。URL の部分だけは除く)。
+    消すときの判定で取りこぼした形も、ここで止める。項目をたどるのとは別に、書き出すバイト列全体も
+    ユーザー名につながる目印で探す (たどれない項目に残っていても止めるため)。
+    """
+    found = {name for name, text in strings_in(model)
+             if STRICT_PATH.search(URL_IN_TEXT.sub(" ", text))}
+    data = URL_IN_BYTES.sub(b" ", model.SerializeToString()).lower()
+    if not found and any(marker in data for marker in USER_MARKERS):
+        found.add("(ファイル全体のどこか)")
+    return sorted(found)
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -87,17 +149,18 @@ def main(argv: list[str] | None = None) -> int:
     model = onnx.load(str(args.model))  # 1 ファイルにまとまったモデル (外部データなし) が前提
     changed = strip_metadata(model)
     onnx.checker.check_model(model)
-    data = model.SerializeToString()
 
-    remaining = leftovers(data)
+    remaining = leftovers(model)
     if remaining:
-        print(f"エラー: メタデータ以外に、パスらしい文字列が残っています: {remaining}\n"
+        # 値そのものはパス (ユーザー名) を含むので出さず、項目の名前だけを出す
+        print(f"エラー: メタデータ以外の場所に、パスらしい文字列が残っています: {remaining}\n"
               "書き出しません。モデルを作り直すか、残っている場所を確かめてください。",
               file=sys.stderr)
         return 1
 
     out = args.model if args.in_place else args.output
-    write_atomic(out, data)
+    out.parent.mkdir(parents=True, exist_ok=True)  # dist/ などが、まだないことがある
+    write_atomic(out, model.SerializeToString())
     if changed:
         print(f"消した項目: {', '.join(changed)}")
     else:

@@ -61,22 +61,43 @@ def test_scrub(text, expected):
     "https://docs.ultralytics.com",
     "https://example.com/home/guide and http://localhost:8000/tmp/x",   # URL の途中の /home/ など
     "ftp://host/Users/page",
+    "https://home/guide",                     # ホスト名が home (Codex の指摘)
+    "https://example.com//home/guide",        # URL の中の // (Codex の指摘)
 ])
 def test_scrub_leaves_urls_alone(text):
     assert scrub(text) == text
 
 
-def test_scrub_does_not_touch_a_path_it_cannot_recognize_but_main_would_refuse():
-    # file:///Users/... は、パスの始まりとは見ない (URL の一部のため)。
-    # 残った文字列は leftovers が検出して、main は書き出さない
-    text = "file:///Users/alice/x.yaml"
-    assert scrub(text) == text
-    assert leftovers(text.encode()) == ["/Users/"]
+@pytest.mark.parametrize("text,expected", [
+    ("file:///Users/alice/x.yaml", "file://x.yaml"),
+    ("see FILE:///home/bob/a/b.yaml now", "see FILE://b.yaml now"),
+    ("file:///home/Alice Smith", "file://<path>"),
+])
+def test_scrub_removes_paths_inside_file_urls(text, expected):
+    assert scrub(text) == expected
+
+
+def test_scrub_removes_the_local_path_in_a_file_url():
+    # file:///Users/... は、ローカルのパスそのもの
+    assert scrub("file:///Users/alice/x.yaml") == "file://x.yaml"
 
 
 def test_scrub_never_keeps_the_user_name_even_if_the_path_has_spaces():
     out = scrub("/Users/alice/dev/Dog Poop.v2i/data.yaml")
     assert "alice" not in out and "/Users" not in out
+
+
+@pytest.mark.parametrize("text,expected", [
+    # ユーザー名に空白があっても、名前を丸ごと消す (Codex の指摘)
+    ("trained on /Users/Alice Smith/dev/data.yaml", "trained on data.yaml"),
+    (r"C:\Users\Alice Smith\dev\data.yaml", "data.yaml"),
+    (r"C:\Documents and Settings\Alice Smith\x.yaml", "x.yaml"),
+    ("/home/Alice Smith", "<path>"),                     # 名前だけのパスは、名前も残さない
+    ("/Users/Alice Smith/Dog Poop/data.yaml", "Dog Poop/data.yaml"),
+])
+def test_scrub_removes_user_names_with_spaces(text, expected):
+    assert scrub(text) == expected
+    assert "Alice" not in scrub(text) and "Smith" not in scrub(text)
 
 
 def test_strip_writes_a_clean_copy_and_keeps_class_names(tmp_path, capsys):
@@ -116,13 +137,37 @@ def test_no_change_when_there_is_no_path(tmp_path, capsys):
     assert "変更なし" in capsys.readouterr().out
 
 
-def test_refuses_to_write_when_a_path_remains_outside_the_metadata(tmp_path, capsys):
+@pytest.mark.parametrize("node_name", [
+    "/Users/alice/secret/node",
+    "/root/alice/private/node",            # 消すときに認めている形は、最後の確認でも見つける
+    r"D:\Users\alice\secret\node",         # (Codex の指摘。前は 5 種類しか見ていなかった)
+    "/home/Alice Smith/node",
+])
+def test_refuses_to_write_when_a_path_remains_outside_the_metadata(tmp_path, capsys, node_name):
     # ノード名のように、メタデータ以外の場所に残ったパスは、書き換えずに止める
-    src = save(tmp_path, {"description": DESCRIPTION}, node_name="/Users/alice/secret/node")
+    src = save(tmp_path, {"description": DESCRIPTION}, node_name=node_name)
     out = tmp_path / "out.onnx"
     assert main([str(src), "-o", str(out)]) == 1
     assert not out.exists()
-    assert "/Users/" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "NodeProto.name" in err and "alice" not in err.lower()   # 値 (ユーザー名) は出さない
+
+
+def test_urls_that_are_kept_do_not_block_writing(tmp_path):
+    # 正しく残した URL を、最後の確認がパスと取り違えて止めない (Codex の指摘)
+    urls = {"docs": "https://example.com/home/guide", "license": "see https://h/Users/page"}
+    src = save(tmp_path, urls)
+    out = tmp_path / "out.onnx"
+    assert main([str(src), "-o", str(out)]) == 0
+    assert props_of(out) == urls
+
+
+def test_creates_the_output_folder(tmp_path):
+    # 手順書は dist/ に書き出すが、dist/ は最初はない (Codex の指摘)
+    src = save(tmp_path, {"description": DESCRIPTION})
+    out = tmp_path / "dist" / "nested" / "clean.onnx"
+    assert main([str(src), "-o", str(out)]) == 0
+    assert out.exists()
 
 
 def test_either_output_or_in_place_is_required(tmp_path):
@@ -131,6 +176,38 @@ def test_either_output_or_in_place_is_required(tmp_path):
         main([str(src)])
 
 
-def test_leftovers():
-    assert leftovers(b"abc /Users/x def") == ["/Users/"]
-    assert leftovers(b"nothing here") == []
+def test_leftovers_reports_the_field_and_ignores_urls():
+    assert leftovers(make_model({"description": "clean"}, node_name="/tmp/x/node")) == \
+        ["onnx.NodeProto.name"]
+    assert leftovers(make_model({"docs": "https://example.com/home/x"})) == []
+
+
+def test_leftovers_also_scans_the_whole_file():
+    # 項目をたどる確認で見ない場所 (ここでは重みのバイト列) に、
+    # ユーザー名につながる目印があっても止める
+    import numpy as np
+    from onnx import numpy_helper
+
+    model = make_model({"description": "clean"})
+    weight = numpy_helper.from_array(np.frombuffer(b"/Users/alice/xx.", dtype=np.float32),
+                                     name="w")
+    model.graph.initializer.append(weight)
+    assert leftovers(model) == ["(ファイル全体のどこか)"]
+
+
+@pytest.mark.parametrize("value", [
+    "foo_/Users/alice/x.yaml",       # 手前に _ があるので、消すときにはパスと見ない
+    "run-/home/bob/x.yaml",          # 手前に - がある
+])
+def test_the_final_check_is_stricter_than_scrub(tmp_path, value):
+    # 消すときに取りこぼした形でも、最後の確認で止める (自動のセキュリティレビューの指摘)
+    assert scrub(value) == value     # 消すときには取りこぼす形であること
+    src = save(tmp_path, {"description": value})
+    out = tmp_path / "out.onnx"
+    assert main([str(src), "-o", str(out)]) == 1
+    assert not out.exists()
+
+
+def test_scrub_ignores_case_of_the_home_folder():
+    assert scrub("trained on /users/alice/dev/data.yaml") == "trained on data.yaml"
+    assert scrub(r"c:\users\alice\x.yaml") == "x.yaml"
