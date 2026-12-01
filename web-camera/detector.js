@@ -103,7 +103,8 @@ export function postprocess(data, numClasses, numAnchors, lb, frameW, frameH, op
 
 /**
  * 連続検出 + クールダウンで「知らせるか」を決める (pipeline.py の NotificationGate と同じ考え方)。
- * update() に今回見つかったラベルを渡すと、知らせるラベルが返る。
+ * update() に今回見つかったラベルを渡すと、知らせるラベルが返る。時刻 (秒) は clock() から取るが、
+ * 録画のコマのように、判定する時刻が今ではないときは update() に渡す。
  */
 export class Gate {
   constructor({ minHits = 2, cooldownSec = 60, clock = () => performance.now() / 1000 } = {}) {
@@ -114,8 +115,7 @@ export class Gate {
     this.lastFired = new Map();
   }
 
-  update(labels) {
-    const now = this.clock();
+  update(labels, now = this.clock()) {
     const fired = [];
     for (const label of new Set(labels)) {
       const n = (this.hits.get(label) || 0) + 1;

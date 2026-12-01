@@ -58,6 +58,14 @@ test("Gate: 2 回続けて見つけたら知らせ、クールダウン中は黙
   assert.deepEqual(gate.update(["Poop"]), ["Poop"]);    // 明けたらまた
 });
 
+test("Gate: 時刻を渡すと、clock() ではなくその時刻で判定する (録画のコマの再生位置)", () => {
+  const gate = new Gate({ minHits: 2, cooldownSec: 60, clock: () => 0 });
+  assert.deepEqual(gate.update(["Poop"], 0), []);
+  assert.deepEqual(gate.update(["Poop"], 1), ["Poop"]);  // 1 秒の時点で知らせた
+  assert.deepEqual(gate.update(["Poop"], 30), []);       // クールダウン中
+  assert.deepEqual(gate.update(["Poop"], 61), ["Poop"]); // 明けた (clock() の 0 で数えると、まだクールダウン中)
+});
+
 test("Gate: 途切れたら連続を数え直す", () => {
   const gate = new Gate({ minHits: 2, cooldownSec: 0, clock: () => 0 });
   gate.update(["Poop"]);
