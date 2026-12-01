@@ -62,6 +62,24 @@ MODEL_PATH=src/poopcam/models/poop.onnx
 TARGET_CLASSES=["Poop"]
 ```
 
+**天井から見下ろす 4K カメラ (Tapo など) で使うなら**、追加学習したモデル `poop-tapo.onnx` を
+[GitHub の Releases](https://github.com/hidezoh/poopcam/releases/tag/poop-tapo-v1) から取得します
+(モデルカードも同じページにあります)。一般の写真でも、同梱の `poop.onnx` と同じくらい見つけます。
+
+```bash
+curl -L -o src/poopcam/models/poop-tapo.onnx \
+    https://github.com/hidezoh/poopcam/releases/download/poop-tapo-v1/poop-tapo.onnx
+shasum -a 256 src/poopcam/models/poop-tapo.onnx
+# 1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5 と同じこと
+```
+
+```dotenv
+MODEL_PATH=src/poopcam/models/poop-tapo.onnx
+TARGET_CLASSES=["Poop"]
+DETECT_TILE_COLS=4   # 4K の映像はタイルに分けて検出する (3x2 でも可)
+DETECT_TILE_ROWS=2
+```
+
 COCO の `dog` で代用する初期設定のまま試すときは、`yolov8n.onnx` を作ります
 (ultralytics が要るので PC で行います)。
 
@@ -160,7 +178,7 @@ DETECT_TILE_ROWS=2
 - 推論はタイルの数 (この例では 6) だけ増えます。Mac (Apple シリコン) では、6 タイルで約 230 ms でした。ラズパイでは未測定なので、`DETECTION_INTERVAL_SEC` は余裕をもって決めてください。
 - 4K (HEVC) の映像を読むのも重い処理です。ラズパイでの動作は未確認です。
 - 範囲 (`DETECT_ROI`) は、自分の映像を見て決めてください。範囲の外のものは検出されません。
-- 見た目がかなり違うフン (細くて黒い・緑がかった柔らかいものなど) は、同梱モデルでは見つからないことがあります。自分の映像で追加学習すると改善します ([training/README.md](training/README.md))。
+- 見た目がかなり違うフン (細くて黒い・緑がかった柔らかいものなど) は、同梱モデルでは見つからないことがあります。天井の 4K カメラ向けに追加学習したモデル (上の「1. モデルを用意する」の `poop-tapo.onnx`) を使うか、自分の映像で追加学習すると改善します ([training/README.md](training/README.md))。
 
 ## 古いスマホを使う方法 (スマホモード)
 
@@ -235,11 +253,12 @@ cloudflared tunnel --url http://localhost:8000
 ### サーバーなしで、ブラウザだけで検出する
 
 スマホのブラウザの中だけで検出することもできます。サーバーも Cloudflare Tunnel も要らず、
-**映像が端末の外に出ません**。ONNX Runtime Web で `poop.onnx` を動かし、GPU が使える端末は WebGPU、
+**映像が端末の外に出ません**。ONNX Runtime Web でモデルを動かし、GPU が使える端末は WebGPU、
 それ以外は WebAssembly (CPU) を自動で選びます。
 
 ```bash
 python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web とモデルを置く (約 45MB、Git 管理外)
+# モデルは、既定で Releases の poop-tapo v1 を取得する。同梱の poop.onnx を使うなら --model src/poopcam/models/poop.onnx
 ```
 
 - **サーバーありで開くとき**: 設定の「送信方法」を「このブラウザの中で検出」にします。
@@ -256,8 +275,8 @@ python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web と
   (`DETECT_TILE_COLS` / `DETECT_TILE_ROWS`、重なり 0.2) でタイルに分けて検出します (既定は分けない)。
   推論はタイルの数だけ増えます (Mac の WebGPU で、4x2 は 1 枚約 0.2〜0.3 秒)。検出する範囲 (`DETECT_ROI`) の
   切り出しは、サーバーだけです。
-  - 同梱モデルでは、天井の 4K カメラのフンは、タイルに分けても見つかりませんでした。自分のカメラの映像で
-    追加学習したモデル ([training/README.md](training/README.md)) を `prepare_web.py --model` で置くと見つかります。
+  - 天井の 4K カメラ (Tapo) の映像は、`prepare_web.py` の既定のモデル (poop-tapo v1) で、4x2 にすると見つかります。
+    同梱の `poop.onnx` では、タイルに分けても見つかりませんでした。
 
 ### API
 

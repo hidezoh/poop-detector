@@ -147,7 +147,8 @@ names:
 
 元の Dog Poop と、Tapo の動画 3 本 (2 日分。枠を付けたフンは 3 か所) から作ったタイル (学習用 966 枚、検証用 763 枚) を
 混ぜて、`training/runs/poop/weights/best.pt` から Mac の GPU (`--device mps`) で 30 エポック (約 55 分) 学習しました。
-できたモデルは、家の映像から作ったので、リポジトリには入れていません (`src/poopcam/models/poop-tapo.onnx`、Git の管理外)。
+できたモデルは、パスを消して、GitHub の [Releases (poop-tapo-v1)](https://github.com/hidezoh/poopcam/releases/tag/poop-tapo-v1) に
+公開しました (2026-12-02。モデルカードも同じページ)。リポジトリには入れていません。家の映像・タイル画像は公開していません。
 
 学習にも検証にも使っていない**別の日の動画** (別の形のフン 1 か所、0.5 秒おきの 48 コマ) での結果 (確信度 0.5 以上):
 
@@ -158,8 +159,10 @@ names:
 
 - 本当に未知のフンは 1 か所だけで、48 コマは同じフンを見ています。フンのない長い映像での誤検出の割合は、まだ測っていません。
 - 学習中の mAP50 (0.999) は、検証用の動画のフンが学習用の動画と同じフンだったので、高く出すぎています。
+- 一般の写真 (元の Dog Poop の検証用 184 枚、フン 153 個、タイルなし) では、同梱の `poop.onnx` と同じく 152 個を見つけ、
+  誤検出は 4 (同梱は 2) でした。
 - 使い方: `MODEL_PATH=src/poopcam/models/poop-tapo.onnx`、`TARGET_CLASSES=["Poop"]`、`CONFIDENCE_THRESHOLD=0.5`、
-  `DETECT_TILE_COLS=3`、`DETECT_TILE_ROWS=2` (`DETECT_ROI` は設定しない)。
+  `DETECT_TILE_COLS=3` (4 でも可)、`DETECT_TILE_ROWS=2` (`DETECT_ROI` は設定しない)。
 
 ## 4. 学習
 
