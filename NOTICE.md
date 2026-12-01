@@ -14,6 +14,18 @@
 リポジトリに含めています。重みを再配布する場合は、この表示 (作者・出典・ライセンス) を付けてください。
 重みには学習による改変が含まれます。再現手順は [training/README.md](training/README.md) にあります。
 
+## 音声 (必ず表示が必要)
+
+| ファイル | 作り方 | 条件 |
+|---|---|---|
+| `web-camera/sounds/zundamon-unchi.wav` (「うんち！」)、`web-camera/sounds/zundamon-unchi-nanoda.wav` (「うんちなのだ！」) | **VOICEVOX:ずんだもん** (VOICEVOX エンジン 0.26.2、ずんだもん ノーマル。[scripts/make_voice.py](scripts/make_voice.py)) | ずんだもんの音源利用規約 https://zunko.jp/con_ongen_kiyaku.html と VOICEVOX の利用規約 https://voicevox.hiroshiba.jp/term/ |
+
+この 2 つの音声ファイルは AGPL-3.0 ではなく、上の規約に従います (確認日: 2026-12-02)。
+
+- 使うときは、クレジット「VOICEVOX:ずんだもん」を、少し探せば分かる場所に表示してください (この PWA は画面の下に表示しています)。
+- 公序良俗に反する利用・政治や宗教の活動・虚偽や誤解を招く内容などには使えません。そのほかの条件は、上の規約を確かめてください。
+- この音声をほかの人に使わせるときは、その人にも上の規約を守ってもらってください (VOICEVOX の利用規約)。
+
 ## モデル
 
 | 名前 | ライセンス | 用途 |

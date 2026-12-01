@@ -1,7 +1,8 @@
 """メインループ (ラズパイモード): カメラ → 検出 → (条件を満たせば) 画像保存して通知。
 
 - DETECTION_INTERVAL_SEC ごとに 1 フレームだけ推論する (ラズパイの CPU 負荷を抑える)。
-- MIN_CONSECUTIVE_HITS フレーム連続で検出したときだけ通知する (一瞬の誤検出対策)。
+- MIN_CONSECUTIVE_HITS フレーム連続で検出したら通知する
+  (既定の 1 は、見つけたらすぐ。2 以上は一瞬の誤検出対策)。
 - 通知したクラスは COOLDOWN_SEC の間は再通知しない (同じものを何度も通知しない)。
 検出〜通知の本体は pipeline.DetectionPipeline (スマホモードの server.py と共通)。
 
