@@ -94,6 +94,55 @@ names:
 (`train: [images/a, images/b]`) も書けます (ultralytics と同じ)。`val` を書かないときは、`train` の
 フォルダから元写真単位で検証用 (15%) を切り出します (`train` がフォルダのときだけ)。
 
+## 動画から追加学習する (固定カメラ・高解像度)
+
+4K などの映像の中の小さなフンは、画像全体を 640px に縮めると、見つかりません。推論と同じタイル
+(`DETECT_TILE_COLS` / `DETECT_TILE_ROWS`) に切り出した画像で追加学習すると、見つけられるようになります。
+カメラもフンも動かないので、枠を付ける作業は、動画ごとに 1 回で済みます (`training/video_tiles.py`)。
+動画や、そこから作った画像・ラベルは、家の中が写るので公開しません (`training/dataset/` は Git の管理外)。
+
+1. 動画を `training/dataset/` の中に置きます。
+2. フンの候補を探します。動画の中央値の画像 (動く犬が消えて、動かないものが残る) と、候補の一覧ができます。
+   ```bash
+   python training/video_tiles.py candidates 動画.mp4 --out 出力先
+   ```
+3. `training/video_tiles.example.yaml` をコピーして、動画ごとのフンの枠 (動画の原寸の座標) と、
+   `train` / `val` / `test` の分け方を書きます。
+4. 見えているかの判定を、画像で確かめます (緑 = 使う、赤 = 犬が重なっている・まだない = 使わない)。
+   ```bash
+   python training/video_tiles.py check 設定.yaml --out 出力先
+   ```
+5. タイルの画像とラベル (YOLO 形式) と `data.yaml` を書き出します。
+   ```bash
+   python training/video_tiles.py build 設定.yaml --out training/dataset/tapo-tiles
+   ```
+6. 元のデータと混ぜて、学習済みの重みから追加学習します。`data.yaml` には、元のデータの分割
+   (`training/runs/poop/split/` に、`train.py` が作ります) と、タイルのフォルダを、**絶対パス**で並べて書きます。
+   ```yaml
+   train: [/絶対パス/training/runs/poop/split/train/images, /絶対パス/training/dataset/tapo-tiles/train/images]
+   val: [/絶対パス/training/runs/poop/split/val/images, /絶対パス/training/dataset/tapo-tiles/val/images]
+   names: {0: Home, 1: Poop}
+   ```
+   ```bash
+   python training/train.py --data training/dataset/tapo-tiles/data.yaml \
+       --model training/runs/poop/weights/best.pt --epochs 30 --device mps --name poop-tapo
+   python training/export_onnx.py --weights training/runs/poop-tapo/weights/best.pt --output poop-tapo.onnx
+   ```
+7. **学習に使っていない動画**で、見逃しと誤検出を数えます。
+   ```bash
+   python training/video_tiles.py evaluate 設定.yaml --layouts 1x1 3x2 \
+       --models 今=src/poopcam/models/poop.onnx 追加学習=src/poopcam/models/poop-tapo.onnx
+   ```
+
+注意:
+
+- **同じフンが写る動画は、必ず同じ `split` にします。** 別に分けると、同じフンで学習と検証をして、
+  成績が高く出すぎます。本当に未知のフンで測れるのは、別の日の `test` の動画だけです。
+- フンの例 (動かないフン 1 か所が 1 例) が少ないと、その見た目に偏ります。別の日・別の見た目のフンを足してください。
+- フンのない映像 (1 日分など) で誤検出を測るまでは、見逃しの数だけで、モデルを信用しないでください。
+- 使うときは、学習と同じタイルに分けて検出します (`DETECT_TILE_COLS` / `DETECT_TILE_ROWS`)。
+  画像全体を 1 回で検出する使い方には、合いません。
+
 ## 4. 学習
 
 ```bash

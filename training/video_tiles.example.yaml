@@ -1,0 +1,41 @@
+# training/video_tiles.py の設定ファイルの例。
+# 自分の動画に合わせて書き換えて、training/dataset/ の中 (Git の管理外) に置く。
+# 動画や、そこから作った画像・ラベルは、家の中が写るので公開しない。
+#
+# 座標は、動画の原寸のピクセルで [左, 上, 右, 下]。
+# フンの枠は、`python training/video_tiles.py candidates 動画 --out 出力先` の中央値の画像と
+# 候補の一覧を見て決める。決めたら `check` で、見えているかの判定を画像で確かめる。
+
+# 推論と同じタイル [列, 行]。.env の DETECT_TILE_COLS / DETECT_TILE_ROWS と合わせる
+layouts: [[3, 2], [4, 3]]
+overlap: 0.2           # DETECT_TILE_OVERLAP と同じ
+class_id: 1            # フンのクラス番号 (Roboflow の Dog Poop では Poop = 1)
+names: [Home, Poop]    # data.yaml のクラス名。ほかのデータセットと混ぜるときは、番号と名前を合わせる
+visible_diff: 10       # 参照との差 (グレーの平均絶対差) がこれ以下のコマを、フンが見えているとする
+inside: 0.6            # 枠の 6 割以上が入っているタイルだけ、そのタイルのフンとして数える
+negative_keep: 0.3     # 学習用の、フンのないタイルを残す割合
+
+videos:
+  # 動画の名前は英数字・_・- だけ (画像のファイル名に使う)
+  day1:
+    path: videos/day1.mp4   # この設定ファイルからの相対パス (絶対パスも可)
+    # train: 学習 / val: 検証 / test: 学習にも検証にも使わない (evaluate で、動画のまま評価する)
+    # 同じフンが写る動画は、必ず同じ split にする。別の split に分けると、同じフンで学習と検証を
+    # してしまい、成績が高く出すぎる。本当に未知のフンで測れるのは、別の日の test の動画だけ
+    split: train
+    every_ms: 1000          # コマを取り出す間隔
+    objects:
+      - name: A
+        box: [1790, 310, 1900, 405]
+        ref_from: 0         # このフンが写っている区間の始まり (秒)。それより前のコマは、まだない扱い
+      - name: B
+        box: [2075, 918, 2222, 1024]
+        ref_from: 60        # 60 秒目から現れたフン
+    # フンか分からない場所 (トレーの上の黒い粒など)。ここを含むタイルは、学習にも評価にも使わない
+    ignore: [[470, 220, 580, 335]]
+
+  day2:
+    path: videos/day2.mp4
+    split: test
+    objects:
+      - {name: C, box: [2763, 1508, 2857, 1605]}

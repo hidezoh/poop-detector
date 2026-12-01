@@ -18,7 +18,8 @@
 - `notify/` — `Notifier` プロトコル。`line.py` (Messaging API)、`fcm.py` (HTTP v1)
 - `storage.py` — 画像のローカル保存 + 任意で S3 (署名付き URL)
 - `config.py` — Pydantic Settings。設定は必ずここに追加し、`.env.example` も更新する
-- `training/` — ultralytics での学習と ONNX エクスポート (PC 用。ラズパイ側から import しない)
+- `training/` — ultralytics での学習と ONNX エクスポート (PC 用。ラズパイ側から import しない)。
+  `video_tiles.py` は固定カメラの動画からタイルの学習データを作る・評価する。映像・タイル画像は公開しない
 
 ## 守ること
 
