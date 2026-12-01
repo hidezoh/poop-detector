@@ -9,6 +9,7 @@
     poopcam                     # 常時監視
     poopcam --dry-run           # 通知を送らずログだけ
     poopcam --image dog.jpg --once --dry-run   # 画像 1 枚で動作確認
+    poopcam --video rec.mp4 --dry-run          # 録画をカメラの代わりに流して確かめる
 """
 
 from __future__ import annotations
@@ -18,8 +19,9 @@ import logging
 import signal
 import threading
 import time
+from collections.abc import Callable
 
-from poopcam.camera import Camera, ImageFileCamera, open_camera
+from poopcam.camera import Camera, ImageFileCamera, VideoFileCamera, open_camera
 from poopcam.config import Settings, get_settings
 from poopcam.detector import AnyDetector, Detector, TiledDetector
 from poopcam.notify import Notifier
@@ -75,38 +77,58 @@ def setup_logging(s: Settings) -> None:
 
 def run(settings: Settings, camera: Camera, detector: AnyDetector, notifiers: list[Notifier],
         storage: ImageStorage, stop_event: threading.Event, *, once: bool = False,
-        dry_run: bool = False) -> bool:
-    """カメラから一定間隔で検出する。1 コマでも処理できたら True を返す。"""
+        dry_run: bool = False, clock: Callable[[], float] | None = None,
+        paced: bool = True) -> bool:
+    """カメラから一定間隔で検出する。1 コマでも処理できたら True を返す。
+
+    clock: 通知の判定 (連続検出・クールダウン) に使う時計。録画を流すときは、動画の時刻を渡す。
+    paced: False なら、間隔を待たずに次のコマを読む (録画を流すとき)。
+    カメラに finished があって True になったら (録画の終わり)、終わる。
+    """
     pipeline = DetectionPipeline(
         detector, notifiers, storage, settings.cooldown_sec,
         1 if once else settings.min_consecutive_hits, dry_run=dry_run,
+        clock=clock or time.monotonic,
         notify_min_interval_sec=settings.notify_min_interval_sec,
     )
     logger.info("監視を開始: 対象=%s 間隔=%.1fs クールダウン=%.0fs",
                 sorted(detector.target_classes or []), settings.detection_interval_sec,
                 settings.cooldown_sec)
-    processed = False
+    frames = detected = notified = 0
     while not stop_event.is_set():
         started = time.monotonic()
         frame = camera.read()
         if frame is not None:
-            pipeline.process(frame)
-            processed = True
+            result = pipeline.process(frame)
+            frames += 1
+            detected += bool(result.detections)
+            if result.notified:
+                notified += 1
+                if clock is not None:
+                    logger.info("動画の %.1f 秒の時点で通知: %s", clock(), sorted(result.notified))
+        elif getattr(camera, "finished", False):
+            break  # 録画の終わり
         elif once:
             logger.error("カメラからコマを取得できませんでした (--once)")
         if once:
             break
-        elapsed = time.monotonic() - started
-        stop_event.wait(max(0.0, settings.detection_interval_sec - elapsed))
-    logger.info("監視を終了します")
-    return processed
+        if paced:
+            elapsed = time.monotonic() - started
+            stop_event.wait(max(0.0, settings.detection_interval_sec - elapsed))
+    logger.info("監視を終了します (処理 %d コマ、検出あり %d コマ、通知 %d 回)",
+                frames, detected, notified)
+    return frames > 0
 
 
 def cli(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="犬のフン検出・通知 (ラズパイ / USB カメラ)")
     parser.add_argument("--dry-run", action="store_true", help="通知を送らない")
     parser.add_argument("--once", action="store_true", help="1 フレームだけ処理して終了")
-    parser.add_argument("--image", help="カメラの代わりに画像ファイルを使う (動作確認用)")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--image", help="カメラの代わりに画像ファイルを使う (動作確認用)")
+    source.add_argument(
+        "--video", help="カメラの代わりに録画を流す (確かめる用)。待たずに流し、"
+        "DETECTION_INTERVAL_SEC ごとのコマを処理する。連続検出・クールダウンは動画の時刻で数える")
     args = parser.parse_args(argv)
 
     settings = get_settings()
@@ -117,12 +139,20 @@ def cli(argv: list[str] | None = None) -> None:
         signal.signal(sig, lambda *_: stop_event.set())
 
     detector = build_detector(settings)
-    camera = ImageFileCamera(args.image) if args.image else open_camera(settings)
+    camera: Camera
+    if args.image:
+        camera = ImageFileCamera(args.image)
+    elif args.video:
+        camera = VideoFileCamera(args.video, settings.detection_interval_sec)
+    else:
+        camera = open_camera(settings)
+    clock = camera.clock if isinstance(camera, VideoFileCamera) else None
     try:
         processed = run(settings, camera, detector,
                         [] if args.dry_run else build_notifiers(settings),
                         ImageStorage.from_settings(settings), stop_event,
-                        once=args.once, dry_run=args.dry_run)
+                        once=args.once, dry_run=args.dry_run, clock=clock,
+                        paced=clock is None)
     finally:
         camera.close()
     if args.once and not processed:

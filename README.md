@@ -109,7 +109,13 @@ journalctl -u poopcam -f                     # ログ
 poopcam                                # 常時監視 (カメラ)
 poopcam --dry-run                      # 通知しない
 poopcam --image sample.jpg --once      # 画像 1 枚で検出 → 通知テスト
+poopcam --video rec.mp4 --dry-run      # 録画をカメラの代わりに流して確かめる
 ```
+
+`--video` は、録画を待たずに流し、`DETECTION_INTERVAL_SEC` ごとのコマを処理します。連続検出 (`MIN_CONSECUTIVE_HITS`) と
+クールダウンは、動画の時刻で数えるので、本物のカメラで動かしたときと同じ判定になります。最後に、処理したコマ・検出したコマ・
+通知の回数を出し、通知したときは、動画の何秒の時点かもログに出します。設定 (しきい値・タイル・連続検出の回数) を、
+録画で試してから本番に使えます。
 
 主な設定 (`.env`):
 
