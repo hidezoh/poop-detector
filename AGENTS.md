@@ -45,7 +45,7 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
 uv venv && uv pip install -e ".[dev]"   # または python -m venv .venv && pip install -e ".[dev]"
 pytest                                  # テスト
 ruff check .                            # lint
-node --test tests/web/detector.test.mjs # ブラウザ内検出の後処理
+node --test tests/web/*.test.mjs       # ブラウザ内検出の後処理・タイル分割、検出したときの音
 poopcam --image x.jpg --once --dry-run  # モデルを置いた状態での動作確認
 poopcam-server --dry-run                # スマホモードのサーバー (http://localhost:8000)
 ```

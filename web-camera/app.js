@@ -3,10 +3,12 @@
 //  - サーバーで検出: 一定間隔でフレームを JPEG にして送り、返ってきた結果を重ねて表示する
 //    (poopcam-server と同じオリジンから配信される前提。API は相対パス)
 //  - このブラウザの中で検出: ONNX Runtime Web (WebGPU / WebAssembly) で端末内だけで推論する。
-//    サーバー不要・映像は端末の外に出ない。検出したら音とバイブで知らせる
+//    サーバー不要・映像は端末の外に出ない
+// - 通知の条件を満たしたら、この端末でも音 (設定で選ぶ。既定はずんだもんの声) とバイブで知らせる
 // - カメラ (getUserMedia) は HTTPS か localhost でしか使えない
 
 import { BrowserDetector, Gate } from "./detector.js";
+import { ALERT_SOUNDS, playAlert } from "./sounds.js";
 
 const $ = (id) => document.getElementById(id);
 const video = $("video");
@@ -19,8 +21,11 @@ const settingsForm = $("settingsForm");
 const STORAGE_KEY = "poop-camera-settings";
 const DEFAULTS = {
   cameraId: "phone", interval: 3, transport: "ws", backend: "auto", tiles: "1x1", maxSide: "auto",
-  facing: "environment", token: "",
+  facing: "environment", sound: "zundamon", token: "",
 };
+const parseSound = (v) => (ALERT_SOUNDS.includes(v) ? v : DEFAULTS.sound);
+// 1 回見つけたら、すぐ知らせる (サーバーの既定 MIN_CONSECUTIVE_HITS=1 と同じ)。同じ種類は 60 秒あける
+const MIN_HITS = 1;
 // 「送信画像の長辺」で選べる大きさ (ほかは「自動」)
 const MAX_SIDES = [640, 1280, 1920, 3840];
 // ブラウザ内検出のタイル分割で選べる「列x行」(ほかは分けない)。サーバーの DETECT_TILE_COLS / ROWS と同じ意味
@@ -70,7 +75,7 @@ let videoStats = null;
 let serverless = false;   // 検出サーバーがない (静的ホスティングなど) → ブラウザ内で検出する
 let detectorPromise = null;
 let audioCtx = null;
-const gate = new Gate({ minHits: 2, cooldownSec: 60 });
+const gate = new Gate({ minHits: MIN_HITS, cooldownSec: 60 });
 
 const useBrowser = () => settings.transport === "browser" || serverless;
 
@@ -128,20 +133,23 @@ async function probeServer() {
   }
 }
 
-/** 検出したときの音 (ユーザー操作の中で AudioContext を作っておく必要がある)。 */
-function beep() {
-  if (!audioCtx) return;
-  const t = audioCtx.currentTime;
-  for (const [i, freq] of [880, 660, 880].entries()) {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.2, t + i * 0.22);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.22 + 0.2);
-    osc.connect(gain).connect(audioCtx.destination);
-    osc.start(t + i * 0.22);
-    osc.stop(t + i * 0.22 + 0.2);
-  }
+/**
+ * 検出したときの音を鳴らす準備。スマホのブラウザは、ユーザーの操作 (ボタンを押すなど) の中で作った
+ * AudioContext でないと音を出さないので、監視の開始・動画の選択・「音を試す」のときに呼ぶ。
+ */
+function ensureAudio() {
+  // iPhone (Safari 16.4 以降) は、消音モードでも鳴らす (知らせるための音なので)
+  if (navigator.audioSession) navigator.audioSession.type = "playback";
+  audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+  audioCtx.resume?.();
+  return audioCtx;
+}
+
+/** 設定で選んだ音を鳴らす。鳴らせなくても検出は続ける。 */
+function alertSound() {
+  playAlert(audioCtx, settings.sound).catch((e) => {
+    $("last").textContent += ` (音を鳴らせません: ${e.message})`;
+  });
 }
 
 // ---------- 設定 ----------
@@ -154,6 +162,7 @@ function loadSettings() {
   // トークン付きの URL で開くと既定もまとめて保存されるので、こうしないと「自動」にならない
   s.maxSide = parseMaxSide(s.maxSide);
   s.tiles = parseTiles(s.tiles);
+  s.sound = parseSound(s.sound);
   // https://example.com/#token=xxx&camera=garden で開いたら保存して URL から消す。
   // # 以降 (フラグメント) はサーバーに送られないので、アクセスログにトークンが残らない
   const params = new URLSearchParams(location.hash.slice(1));
@@ -183,6 +192,15 @@ $("settingsBtn").addEventListener("click", () => {
   settingsDialog.showModal();
 });
 
+// 設定の画面で選んでいる音を、保存する前に鳴らしてみる
+$("testSound").addEventListener("click", () => {
+  const btn = $("testSound");
+  playAlert(ensureAudio(), parseSound(settingsForm.elements.sound.value)).then(
+    () => { btn.textContent = "音を試す"; },
+    (e) => { btn.textContent = `鳴らせません: ${e.message}`; },
+  );
+});
+
 settingsDialog.addEventListener("close", async () => {
   if (settingsDialog.returnValue !== "save") return;
   const f = settingsForm.elements;
@@ -195,6 +213,7 @@ settingsDialog.addEventListener("close", async () => {
     tiles: parseTiles(f.tiles.value),
     maxSide: parseMaxSide(f.maxSide.value),
     facing: f.facing.value,
+    sound: parseSound(f.sound.value),
     token: f.token.value.trim(),
   };
   saveSettings(settings);
@@ -234,7 +253,7 @@ function showResult(r, elapsedMs) {
       : `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.map(displayLabel).join(", ")}`;
     last.className = "alert";
     navigator.vibrate?.([200, 100, 200]);
-    if (r.local) beep();
+    alertSound();
   }
   drawOverlay();
 }
@@ -567,8 +586,6 @@ async function startFileVideo(file) {
     return;
   }
   if (!current()) return;
-  audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
-  audioCtx.resume?.();
   // 検出の準備 (サーバーの確認、ブラウザ内ならモデルの読み込み) が済んでから、頭から再生する。
   // 準備の間も再生していると、その間のコマを検出しないまま進む (短い動画では最後まで)
   setState("検出の準備中…", "busy");
@@ -581,9 +598,9 @@ async function startFileVideo(file) {
     return;
   }
   if (!current()) return;
-  // サーバーの既定 (MIN_CONSECUTIVE_HITS=3、COOLDOWN_SEC=600) と同じ数え方を、動画の再生位置で行う
+  // サーバーの既定 (MIN_CONSECUTIVE_HITS=1、COOLDOWN_SEC=600) と同じ数え方を、動画の再生位置で行う
   // (時刻は、コマごとに judgeVideoFrame が、撮った時点の再生位置を渡す)
-  videoGate = new Gate({ minHits: 3, cooldownSec: 600 });
+  videoGate = new Gate({ minHits: MIN_HITS, cooldownSec: 600 });
   videoStats = { frames: 0, detected: 0, notified: 0, firstNotifiedAt: null };
   lastResult = null;
   $("last").textContent = "";
@@ -609,7 +626,11 @@ $("upload").addEventListener("change", async (ev) => {
   const file = ev.target.files?.[0];
   ev.target.value = ""; // 同じ画像をもう一度選べるように
   if (!file) return;
-  if (isVideoFile(file)) { await startFileVideo(file); return; }
+  if (isVideoFile(file)) {
+    ensureAudio(); // 動画で通知の条件を満たしたときに鳴らすため、選んだ直後に用意する
+    await startFileVideo(file);
+    return;
+  }
   if (running || starting) await stop();
   // この画像の検出の番号。待つ間に監視を始めたり別の画像を選んだりしたら、この結果は表示しない
   const id = ++startId;
@@ -661,6 +682,7 @@ $("upload").addEventListener("change", async (ev) => {
 
 async function start() {
   if (running || starting) return; // 起動は 1 つだけ (起動中のボタンは「起動を中止」)
+  ensureAudio(); // ボタンを押した直後に用意する (カメラの許可を待ったあとだと、鳴らせない端末がある)
   const id = ++startId;
   const cancelled = () => id !== startId; // 起動の途中で stop() が呼ばれた
   hideStill();
@@ -697,8 +719,6 @@ async function start() {
     return;
   }
   if (cancelled()) return;
-  audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
-  audioCtx.resume?.();
   // サーバーが戻っていれば、ブラウザ内ではなくサーバーで検出する (LINE / FCM に通知できる)
   if (settings.transport !== "browser") await probeServer();
   if (cancelled()) return;

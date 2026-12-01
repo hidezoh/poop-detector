@@ -46,7 +46,8 @@
       <a href="https://github.com/hidezoh/poopcam" target="_blank" rel="noopener">ソースコード</a> (AGPL-3.0) ·
       <a href="https://github.com/hidezoh/poopcam/blob/main/NOTICE.md" target="_blank" rel="noopener">ライセンスとクレジット</a><br>
       検出モデル: YOLOv8 (Ultralytics, AGPL-3.0) /
-      学習データ: Dog Poop by cj-capstone (Roboflow Universe, CC BY 4.0)
+      学習データ: Dog Poop by cj-capstone (Roboflow Universe, CC BY 4.0) /
+      音声: VOICEVOX:ずんだもん
     </footer>
 
     <!-- 設定 (localStorage に保存) -->
@@ -59,6 +60,17 @@
         <label>送信間隔 (秒)
           <input name="interval" type="number" min="1" max="60" step="0.5" required>
         </label>
+        <label>検出したときの音 (この端末で鳴らす)
+          <select name="sound">
+            <option value="zundamon">ずんだもん「うんち！」</option>
+            <option value="zundamon_nanoda">ずんだもん「うんちなのだ！」</option>
+            <option value="siren">サイレン</option>
+            <option value="alarm">目覚まし</option>
+            <option value="beep">ピピッ</option>
+            <option value="off">鳴らさない (バイブだけ)</option>
+          </select>
+        </label>
+        <button type="button" id="testSound">音を試す</button>
         <label>送信方法
           <select name="transport">
             <option value="ws">WebSocket (サーバーで検出)</option>

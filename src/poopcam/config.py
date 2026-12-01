@@ -40,7 +40,9 @@ class Settings(BaseSettings):
     # ---- ループ制御 ----
     detection_interval_sec: float = Field(1.0, gt=0)
     cooldown_sec: float = Field(600.0, ge=0)
-    min_consecutive_hits: int = Field(3, ge=1)
+    # 1 なら、1 回見つけたらすぐ通知する。誤検出が多ければ 2〜3 に上げる
+    # (続けて見つけたときだけ通知する)
+    min_consecutive_hits: int = Field(1, ge=1)
     # カメラをまたいだ全体の最小通知間隔 (スマホモードで camera_id を変えた連投を防ぐ)
     notify_min_interval_sec: float = Field(60.0, ge=0)
 
