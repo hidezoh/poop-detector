@@ -131,3 +131,41 @@ def test_build_detector_wraps_when_roi_or_tiles_are_set(monkeypatch):
     # ROI だけ (タイル 1x1) でも包む
     only_roi = build_detector(Settings(_env_file=None, detect_roi=[0.0, 0.0, 0.5, 0.5]))
     assert isinstance(only_roi, TiledDetector)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 6])
+@pytest.mark.parametrize("total", range(1, 12))
+def test_tile_windows_never_makes_an_empty_tile(total, n):
+    for x1, y1, x2, y2 in tile_windows(total, total, n, n, overlap=0.2):
+        assert 0 <= x1 < x2 <= total and 0 <= y1 < y2 <= total
+
+
+def test_tile_windows_rejects_an_empty_image():
+    with pytest.raises(ValueError):
+        tile_windows(0, 10, 2, 2)
+
+
+def test_a_one_pixel_wide_roi_does_not_crash():
+    # DETECT_ROI=[0.5, 0, 0.501, 1] と 3 列で、幅 0 のタイルができ、
+    # letterbox が 0 除算で止まっていた (Codex の指摘)
+    class NonEmpty(BrightSpotDetector):
+        def detect(self, frame):
+            assert frame.shape[0] > 0 and frame.shape[1] > 0
+            return super().detect(frame)
+
+    tiled = TiledDetector(NonEmpty(), roi=(0.5, 0.0, 0.501, 1.0), cols=3, rows=1)
+    assert tiled.detect(np.zeros((720, 1280, 3), np.uint8)) == []
+
+
+@pytest.mark.parametrize("size,grid", [((3840, 2160), (3, 2)), ((3840, 2160), (4, 3)),
+                                       ((1920, 1080), (3, 2)), ((1280, 720), (2, 2))])
+def test_tile_windows_are_unchanged_for_normal_sizes(size, grid):
+    # 1px 以上にする修正で、普通の大きさの分け方は変わらない (作った学習データのタイルと同じ)
+    def before(total, n, overlap=0.2):
+        tile = total / (1 + (n - 1) * (1 - overlap))
+        step = tile * (1 - overlap)
+        return [(round(i * step), min(total, round(i * step + tile))) for i in range(n)]
+
+    (w, h), (cols, rows) = size, grid
+    expected = [(x1, y1, x2, y2) for y1, y2 in before(h, rows) for x1, x2 in before(w, cols)]
+    assert tile_windows(w, h, cols, rows) == expected

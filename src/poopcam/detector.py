@@ -182,11 +182,20 @@ def tile_windows(width: int, height: int, cols: int, rows: int,
 
     隣り合うタイルは、タイルの大きさの overlap の割合だけ重ねる。
     フンがタイルの境目で切れても、隣のタイルに全体が入るようにするため。
+    範囲がタイルの数より小さい (数 px しかない) ときも、どのタイルも 1px 以上にする
+    (幅 0 の画像を推論に渡すと、letterbox で 0 除算になる)。
     """
+    if width < 1 or height < 1:
+        raise ValueError(f"大きさが 0 の画像はタイルに分けられません: {width}x{height}")
+
     def spans(total: int, n: int) -> list[tuple[int, int]]:
         size = total / (1 + (n - 1) * (1 - overlap))
         step = size * (1 - overlap)
-        return [(round(i * step), min(total, round(i * step + size))) for i in range(n)]
+        out = []
+        for i in range(n):
+            start = min(round(i * step), total - 1)
+            out.append((start, min(total, max(start + 1, round(i * step + size)))))
+        return out
 
     return [(x1, y1, x2, y2) for y1, y2 in spans(height, rows) for x1, x2 in spans(width, cols)]
 

@@ -90,15 +90,21 @@ def mask_url(url: str) -> str:
 
 
 class RtspCamera:
-    """RTSP (Tapo などの IP カメラ) の映像を別スレッドで読み続け、read() で最新の 1 コマを返す。
+    """RTSP (Tapo などの IP カメラ) の映像を別スレッドで読み続け、read() で新しい 1 コマを返す。
 
     cv2.VideoCapture.read() は古いコマから順に返すので、推論の間隔 (数秒) をあけて呼ぶと、
     どんどん遅れた映像になる。読み続けるスレッドを置き、切れたら自動でつなぎ直す。
     URL にはパスワードが入るので、ログには mask_url() を通したものだけを出す。
+
+    read() は**同じコマを 2 度返さない**。映像が止まったときに、同じ 1 コマを何度も検出して
+    「続けて検出した」と数え、誤った通知を出すのを防ぐため。新しいコマが届くまで、
+    最初の 1 コマは first_frame_wait_sec (接続に時間がかかる)、その後は frame_wait_sec まで待ち、
+    来なければ None を返す。
     """
 
     def __init__(self, url: str, *, stale_after_sec: float = 15.0,
-                 reconnect_delay_sec: float = 3.0,
+                 reconnect_delay_sec: float = 3.0, frame_wait_sec: float = 2.0,
+                 first_frame_wait_sec: float = 15.0,
                  capture_factory: Callable[[str], Any] | None = None,
                  clock: Callable[[], float] = time.monotonic, autostart: bool = True) -> None:
         # RTSP は TCP の方が欠けにくい。利用者が自分で指定していればそれを使う
@@ -106,12 +112,17 @@ class RtspCamera:
         self._url = url
         self._stale_after = stale_after_sec
         self._reconnect_delay = reconnect_delay_sec
+        self._frame_wait = frame_wait_sec
+        self._first_frame_wait = first_frame_wait_sec
         self._capture_factory = capture_factory or (
             lambda u: cv2.VideoCapture(u, cv2.CAP_FFMPEG))
         self._clock = clock
-        self._lock = threading.Lock()
+        # 新しいコマが届いたことを、待っている read() に知らせる
+        self._cond = threading.Condition()
         self._frame: np.ndarray | None = None
         self._frame_at = 0.0
+        self._received = 0   # 届いたコマの通し番号
+        self._delivered = 0  # read() が最後に返したコマの通し番号
         self._cap: Any = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -131,9 +142,11 @@ class RtspCamera:
             logger.info("RTSP に接続しました: %s", mask_url(self._url))
         ok, frame = self._cap.read()
         if ok and frame is not None:
-            with self._lock:
+            with self._cond:
                 self._frame = frame
                 self._frame_at = self._clock()
+                self._received += 1
+                self._cond.notify_all()
             return True
         logger.warning("RTSP のフレーム取得に失敗したので、つなぎ直します: %s", mask_url(self._url))
         self._drop_capture()
@@ -160,14 +173,30 @@ class RtspCamera:
                 self._stop.wait(self._reconnect_delay)
 
     def read(self) -> np.ndarray | None:
-        """最新の 1 コマ。まだ届いていない・しばらく途絶えているときは None。"""
-        with self._lock:
-            if self._frame is None or self._clock() - self._frame_at > self._stale_after:
+        """まだ返していない、最新の 1 コマ。
+
+        新しいコマが届くまで待ち (最初の 1 コマは first_frame_wait_sec、その後は frame_wait_sec)、
+        届かない・閉じた・届いたコマが古すぎる (stale_after_sec) ときは None。
+        """
+        wait = self._first_frame_wait if self._delivered == 0 else self._frame_wait
+        deadline = time.monotonic() + wait
+        with self._cond:
+            while self._received == self._delivered and not self._stop.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._cond.wait(remaining)
+            if self._received == self._delivered or self._frame is None:
+                return None  # 閉じた
+            if self._clock() - self._frame_at > self._stale_after:
                 return None
+            self._delivered = self._received
             return self._frame.copy()
 
     def close(self) -> None:
         self._stop.set()
+        with self._cond:
+            self._cond.notify_all()  # 待っている read() を起こす
         if self._thread is not None:
             self._thread.join(timeout=5.0)
             if self._thread.is_alive():  # read() で待っている最中は、解放せずに終わらせる

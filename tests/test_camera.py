@@ -52,6 +52,9 @@ def make(captures, clock=None, **kwargs):
         created.append((url, cap))
         return cap
 
+    # スレッドを動かさないテストでは、新しいコマを待たない (待っても誰も届けない)
+    kwargs.setdefault("frame_wait_sec", 0)
+    kwargs.setdefault("first_frame_wait_sec", 0)
     cam = RtspCamera(URL, capture_factory=factory, clock=clock or Clock(), autostart=False,
                      **kwargs)
     return cam, created
@@ -63,13 +66,26 @@ def test_read_is_none_before_the_first_frame():
 
 
 def test_read_returns_the_latest_frame_as_a_copy():
-    cam, created = make([FakeCapture([(True, frame(1)), (True, frame(2))])])
+    shared = frame(2)
+    cam, created = make([FakeCapture([(True, frame(1)), (True, shared), (True, shared)])])
     assert cam.step() and cam.step()
     got = cam.read()
     assert got is not None and int(got[0, 0, 0]) == 2   # 古い 1 コマ目ではなく最新
-    got[:] = 99                                          # 呼び出し側が書き換えても影響しない
-    assert int(cam.read()[0, 0, 0]) == 2
+    got[:] = 99                                          # 呼び出し側が書き換えても
+    assert cam.step()
+    assert int(cam.read()[0, 0, 0]) == 2                 # カメラの持つコマは変わらない
     assert created[0][0] == URL
+
+
+def test_the_same_frame_is_never_returned_twice():
+    # 映像が止まったとき、同じ 1 コマを何度も検出して「続けて検出」と数えないため
+    cam, _ = make([FakeCapture([(True, frame(1)), (True, frame(2))])])
+    cam.step()
+    assert cam.read() is not None
+    assert cam.read() is None                            # 新しいコマが来ていない
+    assert cam.read() is None
+    cam.step()
+    assert int(cam.read()[0, 0, 0]) == 2                 # 新しいコマが来たら返す
 
 
 def test_stale_frame_is_dropped():
@@ -77,8 +93,12 @@ def test_stale_frame_is_dropped():
     cam, _ = make([FakeCapture([(True, frame(1))])], clock=clock, stale_after_sec=10)
     cam.step()
     clock.t = 9
-    assert cam.read() is not None
-    clock.t = 11                                          # 途絶えて 10 秒を超えた
+    assert cam.read() is not None                        # 届いて 9 秒なら返す
+
+    clock = Clock()
+    cam, _ = make([FakeCapture([(True, frame(1))])], clock=clock, stale_after_sec=10)
+    cam.step()
+    clock.t = 11                                          # 届いて 10 秒を超えたコマは返さない
     assert cam.read() is None
 
 
@@ -198,3 +218,51 @@ def test_open_camera_builds_rtsp_camera(monkeypatch):
     monkeypatch.setattr("poopcam.camera.RtspCamera", Spy)
     open_camera(Settings(_env_file=None, camera_backend="rtsp", rtsp_url=URL))
     assert created["url"] == URL
+
+
+class SlowStartCapture(EndlessCapture):
+    """最初のコマが届くまでに時間がかかる (接続した直後の) カメラ。"""
+
+    def __init__(self, delay):
+        self.delay, self.first = delay, True
+
+    def read(self):
+        if self.first:
+            time.sleep(self.delay)
+            self.first = False
+        return super().read()
+
+
+def test_the_first_read_waits_for_the_first_frame():
+    # --once では、最初の read() がコマを待たないと、何も検出せずに終わってしまう (Codex の指摘)
+    cam = RtspCamera(URL, capture_factory=lambda _u: SlowStartCapture(0.3),
+                     first_frame_wait_sec=5)
+    try:
+        assert cam.read() is not None
+    finally:
+        cam.close()
+
+
+def test_the_first_read_gives_up_after_the_wait():
+    cam = RtspCamera(URL, capture_factory=lambda _u: SlowStartCapture(1.0),
+                     first_frame_wait_sec=0.1)
+    try:
+        started = time.monotonic()
+        assert cam.read() is None
+        assert time.monotonic() - started < 0.8
+    finally:
+        cam.close()
+
+
+def test_close_wakes_up_a_waiting_read():
+    cam = RtspCamera(URL, capture_factory=lambda _u: FakeCapture([], opened=False),
+                     first_frame_wait_sec=30, reconnect_delay_sec=0.05)
+    result = {}
+    reader = threading.Thread(target=lambda: result.setdefault("frame", cam.read()))
+    reader.start()
+    time.sleep(0.1)
+    started = time.monotonic()
+    cam.close()
+    reader.join(timeout=2)
+    assert not reader.is_alive() and result["frame"] is None
+    assert time.monotonic() - started < 2
