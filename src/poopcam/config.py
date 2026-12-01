@@ -14,10 +14,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # ---- カメラ ----
-    camera_backend: Literal["opencv", "picamera2"] = "opencv"
+    camera_backend: Literal["opencv", "picamera2", "rtsp"] = "opencv"
     camera_index: int = 0
     frame_width: int = 1280
     frame_height: int = 720
+    # IP カメラ (Tapo など) の RTSP URL。rtsp://ユーザー:パスワード@IP:554/stream1 の形で、
+    # パスワードが入るので SecretStr にして、ログや repr に出さない
+    rtsp_url: SecretStr | None = None
 
     # ---- 検出 ----
     model_path: Path = Path("src/poopcam/models/yolov8n.onnx")
@@ -26,6 +29,13 @@ class Settings(BaseSettings):
     iou_threshold: float = Field(0.45, ge=0.0, le=1.0)
     input_size: int = 640
     num_threads: int = 4
+    # 検出する範囲 [左, 上, 右, 下] (画像に対する 0〜1 の割合)。未設定なら画像全体
+    detect_roi: list[float] | None = None
+    # 範囲をタイルに分けて検出する。小さなフンを見つけやすくなるが、推論がタイルの数だけ増える
+    detect_tile_cols: int = Field(1, ge=1, le=6)
+    detect_tile_rows: int = Field(1, ge=1, le=6)
+    # 隣り合うタイルの重なり (タイルの大きさに対する割合)
+    detect_tile_overlap: float = Field(0.2, ge=0.0, le=0.5)
 
     # ---- ループ制御 ----
     detection_interval_sec: float = Field(1.0, gt=0)
@@ -64,9 +74,21 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
 
+    @field_validator("detect_roi")
+    @classmethod
+    def _check_roi(cls, v: list[float] | None) -> list[float] | None:
+        if v is None:
+            return v
+        if len(v) != 4:
+            raise ValueError("DETECT_ROI は [左, 上, 右, 下] の 4 つの数で指定してください")
+        x1, y1, x2, y2 = v
+        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+            raise ValueError("DETECT_ROI は 0 <= 左 < 右 <= 1、0 <= 上 < 下 <= 1 にしてください")
+        return v
+
     @field_validator(
         "server_api_token", "line_channel_access_token", "line_to", "fcm_project_id",
-        "fcm_service_account_file", "fcm_topic", "s3_bucket", mode="before",
+        "fcm_service_account_file", "fcm_topic", "s3_bucket", "rtsp_url", mode="before",
     )
     @classmethod
     def _empty_to_none(cls, v: object) -> object:

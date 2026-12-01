@@ -176,6 +176,82 @@ class Detector:
         return self.postprocess(output, info, frame.shape)
 
 
+def tile_windows(width: int, height: int, cols: int, rows: int,
+                 overlap: float = 0.2) -> list[tuple[int, int, int, int]]:
+    """width x height を cols x rows のタイルに分ける (x1, y1, x2, y2)。
+
+    隣り合うタイルは、タイルの大きさの overlap の割合だけ重ねる。
+    フンがタイルの境目で切れても、隣のタイルに全体が入るようにするため。
+    """
+    def spans(total: int, n: int) -> list[tuple[int, int]]:
+        size = total / (1 + (n - 1) * (1 - overlap))
+        step = size * (1 - overlap)
+        return [(round(i * step), min(total, round(i * step + size))) for i in range(n)]
+
+    return [(x1, y1, x2, y2) for y1, y2 in spans(height, rows) for x1, x2 in spans(width, cols)]
+
+
+class TiledDetector:
+    """画像の一部 (roi) を切り出し、タイルに分けて 1 枚ずつ検出する。結果は元の画像の座標で返す。
+
+    高解像度の映像 (4K など) の中の小さなフンは、画像全体を 640px に縮めると数十 px になり、
+    学習データの大きさ (中央値 86px) から外れて見つからない。床の部分だけをタイルに分ければ、
+    元の解像度に近い大きさでモデルに渡せる。代わりに、推論の回数がタイルの数だけ増える。
+    """
+
+    def __init__(self, detector: Detector,
+                 roi: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+                 cols: int = 1, rows: int = 1, overlap: float = 0.2) -> None:
+        x1, y1, x2, y2 = roi
+        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+            raise ValueError(f"roi は 0 <= 左 < 右 <= 1、0 <= 上 < 下 <= 1 にしてください: {roi}")
+        if cols < 1 or rows < 1:
+            raise ValueError("タイルの数は 1 以上にしてください")
+        if not 0 <= overlap < 1:
+            raise ValueError("overlap は 0 以上 1 未満にしてください")
+        self.detector = detector
+        self.roi = roi
+        self.cols = cols
+        self.rows = rows
+        self.overlap = overlap
+
+    @property
+    def target_classes(self) -> set[str] | None:
+        return self.detector.target_classes
+
+    @property
+    def class_names(self) -> list[str]:
+        return self.detector.class_names
+
+    def detect(self, frame: np.ndarray) -> list[Detection]:
+        h, w = frame.shape[:2]
+        rx1, ry1 = int(self.roi[0] * w), int(self.roi[1] * h)
+        rx2, ry2 = max(rx1 + 1, round(self.roi[2] * w)), max(ry1 + 1, round(self.roi[3] * h))
+        region = frame[ry1:ry2, rx1:rx2]
+        found: list[Detection] = []
+        for tx1, ty1, tx2, ty2 in tile_windows(region.shape[1], region.shape[0],
+                                               self.cols, self.rows, self.overlap):
+            ox, oy = rx1 + tx1, ry1 + ty1  # タイルの左上の、元の画像での位置
+            for d in self.detector.detect(region[ty1:ty2, tx1:tx2]):
+                b = d.box
+                found.append(Detection(d.label, d.confidence,
+                                       (b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy)))
+        return self._merge(found)
+
+    def _merge(self, found: list[Detection]) -> list[Detection]:
+        """重なったタイルで同じものを 2 回見つけたときは、確信度の高い方だけ残す。"""
+        merged: list[Detection] = []
+        for label in sorted({d.label for d in found}):
+            same = [d for d in found if d.label == label]
+            boxes = np.array([d.box for d in same], dtype=np.float32)
+            scores = np.array([d.confidence for d in same], dtype=np.float32)
+            merged.extend(same[k] for k in nms(boxes, scores, self.detector.iou_threshold))
+        return sorted(merged, key=lambda d: d.confidence, reverse=True)
+
+
+AnyDetector = Detector | TiledDetector
+
+
 def draw_detections(frame: np.ndarray, detections: list[Detection]) -> np.ndarray:
     out = frame.copy()
     for d in detections:
