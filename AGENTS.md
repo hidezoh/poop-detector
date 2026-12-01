@@ -71,4 +71,4 @@ poopcam-server --dry-run                # スマホモードのサーバー (htt
 
 - 決めたことと理由・計測の記録: `docs/decisions.md`。次にやること: GitHub の Issue
 - 学習・追加学習・評価: `training/README.md`。モデルの公開: `docs/publish-model.md`
-- 競合調査: `docs/competitors.md`。Cloudflare での公開: `docs/deploy-cloudflare.md`
+- 競合調査: `docs/competitors.md`。Cloudflare での公開: `docs/deploy-cloudflare.md`。検出サーバーを置く場所 (クラウドの候補): `docs/hosting.md`

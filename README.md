@@ -196,6 +196,8 @@ openssl rand -hex 24                    # SERVER_API_TOKEN に使う値を作る
 poopcam-server                          # http://127.0.0.1:8000 で起動 (--dry-run で通知なし)
 ```
 
+家にサーバーを置けないときのクラウドの候補と費用は [docs/hosting.md](docs/hosting.md) にまとめています。
+
 既定ではこのマシンからしか接続できません (Cloudflare Tunnel はこのマシンから localhost に接続するので、これで動きます)。
 `SERVER_HOST=0.0.0.0` などで外から届くようにする場合は、`SERVER_API_TOKEN` を設定しないと起動しません。
 
