@@ -27,9 +27,9 @@ import onnx
 from google.protobuf.message import Message
 
 # パスの始まりの手前に来てはいけない文字。URL の一部をパスと取り違えないため
-# (https:// の s:/ をドライブ文字と、https://host/home/x の /home/ をパスの始まりと見ない)。
-# file:///Users/... のような、/ の後ろのパスは、ローカルのパスなので消す
-_START = r"(?<![A-Za-z0-9_.\-~])"
+# (https:// の s:/ をドライブ文字と、https://host/home/x・https://home/x・https://h//home/x の
+# /home/ をパスの始まりと見ない)。file:///Users/... は、scrub() が別に扱う
+_START = r"(?<![A-Za-z0-9_.\-/~])"
 # ホームフォルダ。名前に空白が入っていても、次の区切り (/ か \) までを名前として丸ごと扱う
 _HOME = (r"(?:/(?:Users|home)/|[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/])"
          r"[^\\/\r\n'\"]+")
@@ -39,6 +39,9 @@ _OTHER = r"(?:/(?:root|private|var|tmp|opt|mnt|Volumes)/|[A-Za-z]:[\\/](?![\\/])
 _REST = r"[^\s'\",)\]}]*"
 ABS_PATH = re.compile(
     rf"{_START}(?:(?P<home>{_HOME})(?P<after>[\\/]{_REST})?|{_OTHER}{_REST})", re.IGNORECASE)
+# file:// の URL (直後にパスが続くもの)。直後に目印を入れて、そこからパスとして判定させる
+FILE_URL = re.compile(r"(?<![A-Za-z0-9+.\-])file://(?=/)", re.IGNORECASE)
+_FILE_MARK = "﷐"  # 文字として使われない符号位置
 
 # ---- 最後の確認 (消すときより厳しくする。取りこぼしを書き出さないため) ----
 # URL (https:// など。ローカルのパスを指す file:// は除く) の部分だけは、パスの確認から外す
@@ -69,7 +72,9 @@ def scrub(text: str) -> str:
             return _last_name(after) if after else "<path>"  # /Users/<名前> だけなら名前も残さない
         return _last_name(m.group(0))
 
-    return ABS_PATH.sub(replace, text)
+    # file:///Users/... の中は、ローカルのパスそのものなので消す。ほかの URL の中は消さない
+    marked = FILE_URL.sub(lambda m: m.group(0) + _FILE_MARK, text)
+    return ABS_PATH.sub(replace, marked).replace(_FILE_MARK, "")
 
 
 def strip_metadata(model: onnx.ModelProto) -> list[str]:

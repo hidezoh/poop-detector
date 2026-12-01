@@ -61,9 +61,20 @@ def test_scrub(text, expected):
     "https://docs.ultralytics.com",
     "https://example.com/home/guide and http://localhost:8000/tmp/x",   # URL の途中の /home/ など
     "ftp://host/Users/page",
+    "https://home/guide",                     # ホスト名が home (Codex の指摘)
+    "https://example.com//home/guide",        # URL の中の // (Codex の指摘)
 ])
 def test_scrub_leaves_urls_alone(text):
     assert scrub(text) == text
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("file:///Users/alice/x.yaml", "file://x.yaml"),
+    ("see FILE:///home/bob/a/b.yaml now", "see FILE://b.yaml now"),
+    ("file:///home/Alice Smith", "file://<path>"),
+])
+def test_scrub_removes_paths_inside_file_urls(text, expected):
+    assert scrub(text) == expected
 
 
 def test_scrub_removes_the_local_path_in_a_file_url():
