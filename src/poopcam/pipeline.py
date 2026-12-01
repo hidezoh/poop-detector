@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from poopcam.detector import Detection, Detector, draw_detections
+from poopcam.detector import AnyDetector, Detection, draw_detections
 from poopcam.notify import Notification, Notifier, send_all
 from poopcam.storage import ImageStorage, SavedImage
 
@@ -92,7 +92,7 @@ class DetectionPipeline:
     ことで、ID を変えてクールダウンをすり抜ける・メモリを食い潰すことを防ぐ。
     """
 
-    def __init__(self, detector: Detector, notifiers: list[Notifier], storage: ImageStorage,
+    def __init__(self, detector: AnyDetector, notifiers: list[Notifier], storage: ImageStorage,
                  cooldown_sec: float, min_consecutive_hits: int = 1, dry_run: bool = False,
                  clock: Callable[[], float] = time.monotonic, *,
                  notify_min_interval_sec: float = 0.0, max_sources: int = 32) -> None:

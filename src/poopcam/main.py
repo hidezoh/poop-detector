@@ -21,7 +21,7 @@ import time
 
 from poopcam.camera import Camera, ImageFileCamera, open_camera
 from poopcam.config import Settings, get_settings
-from poopcam.detector import Detector
+from poopcam.detector import AnyDetector, Detector, TiledDetector
 from poopcam.notify import Notifier
 from poopcam.pipeline import DetectionPipeline
 from poopcam.storage import ImageStorage
@@ -49,8 +49,8 @@ def build_notifiers(s: Settings) -> list[Notifier]:
     return notifiers
 
 
-def build_detector(s: Settings) -> Detector:
-    return Detector.from_model_path(
+def build_detector(s: Settings) -> AnyDetector:
+    detector = Detector.from_model_path(
         s.model_path,
         num_threads=s.num_threads,
         target_classes=s.target_classes,
@@ -58,6 +58,14 @@ def build_detector(s: Settings) -> Detector:
         iou_threshold=s.iou_threshold,
         input_size=s.input_size,
     )
+    if s.detect_roi is None and s.detect_tile_cols == 1 and s.detect_tile_rows == 1:
+        return detector
+    roi = tuple(s.detect_roi) if s.detect_roi else (0.0, 0.0, 1.0, 1.0)
+    logger.info("検出範囲=%s タイル=%dx%d (推論は 1 回の検出あたり %d 回)",
+                roi, s.detect_tile_cols, s.detect_tile_rows,
+                s.detect_tile_cols * s.detect_tile_rows)
+    return TiledDetector(detector, roi, s.detect_tile_cols, s.detect_tile_rows,
+                         s.detect_tile_overlap)
 
 
 def setup_logging(s: Settings) -> None:
@@ -65,7 +73,7 @@ def setup_logging(s: Settings) -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
-def run(settings: Settings, camera: Camera, detector: Detector, notifiers: list[Notifier],
+def run(settings: Settings, camera: Camera, detector: AnyDetector, notifiers: list[Notifier],
         storage: ImageStorage, stop_event: threading.Event, *, once: bool = False,
         dry_run: bool = False) -> None:
     pipeline = DetectionPipeline(
