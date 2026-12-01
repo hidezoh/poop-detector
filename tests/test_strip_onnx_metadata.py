@@ -165,14 +165,38 @@ def test_either_output_or_in_place_is_required(tmp_path):
         main([str(src)])
 
 
-def test_leftovers_checks_every_string_but_not_the_weights():
+def test_leftovers_reports_the_field_and_ignores_urls():
+    assert leftovers(make_model({"description": "clean"}, node_name="/tmp/x/node")) == \
+        ["onnx.NodeProto.name"]
+    assert leftovers(make_model({"docs": "https://example.com/home/x"})) == []
+
+
+def test_leftovers_also_scans_the_whole_file():
+    # 項目をたどる確認で見ない場所 (ここでは重みのバイト列) に、
+    # ユーザー名につながる目印があっても止める
     import numpy as np
     from onnx import numpy_helper
 
-    model = make_model({"description": "clean"}, node_name="/tmp/x/node")
-    # 重みの数値 (raw_data) は文字列ではないので、たまたま /Users/ と同じバイト列があっても見ない
+    model = make_model({"description": "clean"})
     weight = numpy_helper.from_array(np.frombuffer(b"/Users/alice/xx.", dtype=np.float32),
                                      name="w")
     model.graph.initializer.append(weight)
-    assert leftovers(model) == ["onnx.NodeProto.name"]
-    assert leftovers(make_model({"docs": "https://example.com/home/x"})) == []
+    assert leftovers(model) == ["(ファイル全体のどこか)"]
+
+
+@pytest.mark.parametrize("value", [
+    "foo_/Users/alice/x.yaml",       # 手前に _ があるので、消すときにはパスと見ない
+    "run-/home/bob/x.yaml",          # 手前に - がある
+])
+def test_the_final_check_is_stricter_than_scrub(tmp_path, value):
+    # 消すときに取りこぼした形でも、最後の確認で止める (自動のセキュリティレビューの指摘)
+    assert scrub(value) == value     # 消すときには取りこぼす形であること
+    src = save(tmp_path, {"description": value})
+    out = tmp_path / "out.onnx"
+    assert main([str(src), "-o", str(out)]) == 1
+    assert not out.exists()
+
+
+def test_scrub_ignores_case_of_the_home_folder():
+    assert scrub("trained on /users/alice/dev/data.yaml") == "trained on data.yaml"
+    assert scrub(r"c:\users\alice\x.yaml") == "x.yaml"

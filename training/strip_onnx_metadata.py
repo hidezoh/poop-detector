@@ -7,8 +7,8 @@ ultralytics がエクスポートした ONNX には、学習したときのフ�
 が description に入る。モデルを公開する前に、このスクリプトで消す。
 絶対パスは、最後の名前 (ファイル名) だけにする。ホームフォルダ (/Users/<名前> など) の名前は、
 空白が入っていても丸ごと消す。クラス名 (names) など、detector.py が読むメタデータはそのまま残す。
-消したあとも、モデルの中のすべての文字列 (ノード名なども。重みの数値は除く) に同じ判定をかけ、
-パスが残っていれば書き出さずに終了コード 1 で終わる。
+消したあとは、消すときより厳しい判定で、モデルの中のすべての文字列 (ノード名なども) と、
+書き出すバイト列全体を確かめ、パスが残っていれば書き出さずに終了コード 1 で終わる。
 
 onnx パッケージだけで動く (ultralytics も PyTorch も要らない)。
 """
@@ -38,7 +38,20 @@ _OTHER = r"(?:/(?:root|private|var|tmp|opt|mnt|Volumes)/|[A-Za-z]:[\\/](?![\\/])
 # パスの続き。空白・引用符・括弧の手前まで
 _REST = r"[^\s'\",)\]}]*"
 ABS_PATH = re.compile(
-    rf"{_START}(?:(?P<home>{_HOME})(?P<after>[\\/]{_REST})?|{_OTHER}{_REST})")
+    rf"{_START}(?:(?P<home>{_HOME})(?P<after>[\\/]{_REST})?|{_OTHER}{_REST})", re.IGNORECASE)
+
+# ---- 最後の確認 (消すときより厳しくする。取りこぼしを書き出さないため) ----
+# URL (https:// など。ローカルのパスを指す file:// は除く) の部分だけは、パスの確認から外す
+_URL = r"(?<![a-z0-9+.\-])(?!file:)[a-z][a-z0-9+.\-]*://[^\s'\"<>)\]}]*"
+URL_IN_TEXT = re.compile(_URL, re.IGNORECASE)
+URL_IN_BYTES = re.compile(_URL.encode(), re.IGNORECASE)
+# パスの目印。手前の文字に関係なく、大文字・小文字も区別せずに探す
+STRICT_PATH = re.compile(
+    r"/(?:users|home|root|private|var|tmp|opt|mnt|volumes)/|(?<![a-z0-9])[a-z]:[\\/]"
+    r"|\\users\\|documents and settings", re.IGNORECASE)
+# 書き出すバイト列全体 (重みの数値も含む) で探す、ユーザー名につながる目印。
+# 7 文字以上なので、重みの数値が偶然これと同じ並びになることは、まずない
+USER_MARKERS = (b"/users/", b"/home/", b"/volumes/", b"\\users\\", b"documents and settings")
 
 
 def _last_name(path: str) -> str:
@@ -94,8 +107,18 @@ def strings_in(message: Message) -> Iterator[tuple[str, str]]:
 
 
 def leftovers(model: onnx.ModelProto) -> list[str]:
-    """消したあとも、パスらしい文字列が残っている項目の名前 (消すときと同じ判定)。"""
-    return sorted({name for name, text in strings_in(model) if ABS_PATH.search(text)})
+    """消したあとも、パスらしい文字列が残っている項目の名前。
+
+    消すときより厳しく判定する (手前の文字や大文字・小文字に関係なく探す。URL の部分だけは除く)。
+    消すときの判定で取りこぼした形も、ここで止める。項目をたどるのとは別に、書き出すバイト列全体も
+    ユーザー名につながる目印で探す (たどれない項目に残っていても止めるため)。
+    """
+    found = {name for name, text in strings_in(model)
+             if STRICT_PATH.search(URL_IN_TEXT.sub(" ", text))}
+    data = URL_IN_BYTES.sub(b" ", model.SerializeToString()).lower()
+    if not found and any(marker in data for marker in USER_MARKERS):
+        found.add("(ファイル全体のどこか)")
+    return sorted(found)
 
 
 def write_atomic(path: Path, data: bytes) -> None:
