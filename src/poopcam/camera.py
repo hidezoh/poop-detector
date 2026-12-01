@@ -252,6 +252,46 @@ class ImageFileCamera:
         pass
 
 
+class VideoFileCamera:
+    """録画を、カメラの代わりに流す疑似カメラ (--video。録画で動作を確かめる用)。
+
+    read() のたびに、動画の時刻で interval_sec ごとのコマ (0 秒、1 秒、2 秒…) を返す。
+    動画が終わったら None を返し、finished を True にする。clock() は、最後に返したコマの
+    動画の時刻 (秒)。待たずに流しても、連続検出・クールダウンを、動画の時間どおりに数えられる。
+    """
+
+    def __init__(self, path: str, interval_sec: float = 1.0) -> None:
+        if interval_sec <= 0:
+            raise ValueError("interval_sec は 0 より大きくしてください")
+        self._cap = cv2.VideoCapture(path)
+        if not self._cap.isOpened():
+            raise FileNotFoundError(f"動画を開けません: {path}")
+        self._interval = interval_sec
+        self._next = 0.0
+        self._now = 0.0
+        self.finished = False
+
+    def read(self) -> np.ndarray | None:
+        while not self.finished:
+            ok, frame = self._cap.read()
+            if not ok or frame is None:
+                self.finished = True
+                break
+            # fps の記録は当てにならないことがあるので、コマの時刻で数える
+            t = self._cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            if t >= self._next - 1e-6:
+                self._now = t
+                self._next = (int(t / self._interval + 1e-6) + 1) * self._interval
+                return frame
+        return None
+
+    def clock(self) -> float:
+        return self._now
+
+    def close(self) -> None:
+        self._cap.release()
+
+
 def open_camera(settings: Settings) -> Camera:
     if settings.camera_backend == "rtsp":
         if settings.rtsp_url is None:

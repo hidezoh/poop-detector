@@ -13,7 +13,7 @@
 - `web-camera/detector.js` — ブラウザ内検出 (ONNX Runtime Web)。後処理は `detector.py` と同じ手順に保ち、
   変えたら `python tests/web/make_parity_fixture.py` で固定データを作り直して `node --test tests/web/detector.test.mjs`
 - `scripts/prepare_web.py` — `web-camera/vendor/` (ONNX Runtime Web + モデル、Git 管理外) を作る
-- `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / RTSP (IP カメラ。URL のパスワードは `SecretStr`、ログは `mask_url`) / 画像ファイル
+- `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / RTSP (IP カメラ。URL のパスワードは `SecretStr`、ログは `mask_url`) / 画像ファイル / 録画 (`--video`。判定は動画の時刻で数える)
 - `detector.py` — YOLOv8 ONNX 推論 (前処理 letterbox、後処理 + numpy NMS)。`TiledDetector` が範囲の切り出しとタイル分割をかぶせる
 - `notify/` — `Notifier` プロトコル。`line.py` (Messaging API)、`fcm.py` (HTTP v1)
 - `storage.py` — 画像のローカル保存 + 任意で S3 (署名付き URL)
