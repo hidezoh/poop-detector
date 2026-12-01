@@ -18,8 +18,17 @@ const settingsForm = $("settingsForm");
 
 const STORAGE_KEY = "poop-camera-settings";
 const DEFAULTS = {
-  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", maxSide: 960, facing: "environment", token: "",
+  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", maxSide: "auto", facing: "environment", token: "",
 };
+// 「送信画像の長辺」で選べる大きさ (ほかは「自動」)
+const MAX_SIDES = [640, 1280, 1920, 3840];
+// 「自動」のときの長辺。選んだ画像・動画は、縮めると小さなフンの細部が消えて見落とすことがあるので、
+// 元の大きさで送る (4K まで)。カメラは送り続けるので軽くする (以前の既定と同じ 960)
+const AUTO_MAX_SIDE = { file: 3840, camera: 960 };
+// 送る画像の大きさの上限。サーバーが受け取る上限 (MAX_UPLOAD_BYTES、既定 5MB) より少し小さくし、
+// 超えたら縮めて作り直す
+const UPLOAD_LIMIT_BYTES = 4 * 1024 * 1024;
+const MIN_SIDE = 640;
 const MODEL_URL = "vendor/model.onnx";
 const NAMES_URL = "vendor/model.json";
 
@@ -128,6 +137,9 @@ function loadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); } catch { /* 初回・プライベートモード */ }
   const s = { ...DEFAULTS, ...saved };
+  // 以前の既定 960 など、選べる大きさ以外は「自動」にする (自動のカメラは 960 なので、監視は変わらない)。
+  // トークン付きの URL で開くと既定もまとめて保存されるので、こうしないと「自動」にならない
+  s.maxSide = parseMaxSide(s.maxSide);
   // https://example.com/#token=xxx&camera=garden で開いたら保存して URL から消す。
   // # 以降 (フラグメント) はサーバーに送られないので、アクセスログにトークンが残らない
   const params = new URLSearchParams(location.hash.slice(1));
@@ -142,6 +154,12 @@ function loadSettings() {
 
 function saveSettings(s) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); } catch { /* 保存できなくても動かす */ }
+}
+
+/** 「送信画像の長辺」の値 (数か文字列) を、選べる大きさの数か "auto" にする。 */
+function parseMaxSide(v) {
+  const n = Number(v);
+  return MAX_SIDES.includes(n) ? n : "auto";
 }
 
 $("settingsBtn").addEventListener("click", () => {
@@ -160,7 +178,7 @@ settingsDialog.addEventListener("close", async () => {
     interval: Math.max(1, Number(f.interval.value) || DEFAULTS.interval),
     transport: f.transport.value,
     backend: f.backend.value,
-    maxSide: Number(f.maxSide.value),
+    maxSide: parseMaxSide(f.maxSide.value),
     facing: f.facing.value,
     token: f.token.value.trim(),
   };
@@ -253,12 +271,25 @@ function mediaSize() {
 
 // ---------- キャプチャと送信 ----------
 
-function captureJpeg(source = video, sw = video.videoWidth, sh = video.videoHeight) {
-  const ratio = Math.min(1, settings.maxSide / Math.max(sw, sh));
-  captureCanvas.width = Math.round(sw * ratio);
-  captureCanvas.height = Math.round(sh * ratio);
-  captureCanvas.getContext("2d").drawImage(source, 0, 0, captureCanvas.width, captureCanvas.height);
-  return new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.85));
+/**
+ * 映像・画像を JPEG にする。長辺は「送信画像の長辺」まで縮める (大きくはしない)。「自動」なら、
+ * 選んだ画像 (still) と選んだ動画は元の大きさ、カメラは軽い大きさにする。
+ * サーバーが受け取れない大きさになったら、縮めて作り直す。
+ */
+async function captureJpeg(source = video, sw = video.videoWidth, sh = video.videoHeight) {
+  const fromFile = source === still || fileVideo;
+  const limit = settings.maxSide === "auto" ? AUTO_MAX_SIDE[fromFile ? "file" : "camera"] : settings.maxSide;
+  const longSide = Math.max(sw, sh);
+  let side = Math.min(limit, longSide);
+  for (;;) {
+    const ratio = side / longSide;
+    captureCanvas.width = Math.round(sw * ratio);
+    captureCanvas.height = Math.round(sh * ratio);
+    captureCanvas.getContext("2d").drawImage(source, 0, 0, captureCanvas.width, captureCanvas.height);
+    const blob = await new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!blob || blob.size <= UPLOAD_LIMIT_BYTES || side <= MIN_SIDE) return blob;
+    side = Math.max(MIN_SIDE, Math.round(side * 0.75));
+  }
 }
 
 /** 画像を送って検出結果を返す。表示は呼び出し側が、その監視・画像の検出が続いているか確かめてから行う。 */
