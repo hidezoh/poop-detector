@@ -1,6 +1,6 @@
 // Service Worker: アプリの画面 (静的ファイル) だけをキャッシュする。
 // 検出 API (/api, /ws) は常にネットワークへ。静的ファイルを変えたら VERSION を上げる。
-const VERSION = "v15";
+const VERSION = "v16";
 const CACHE = `poop-camera-${VERSION}`;
 const SHELL = [
   "./",

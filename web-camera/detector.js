@@ -281,9 +281,22 @@ export class BrowserDetector {
   async _detect(source, sw, sh, { cols = 1, rows = 1, overlap = 0.2 } = {}) {
     const started = performance.now();
     const windows = tileWindows(sw, sh, cols, rows, overlap);
+    // 動画やカメラは、タイルの推論を待つ間も先へ進む。全タイルを同じコマから切り出すため、先に元の大きさで
+    // 1 枚に写しておく (Python の TiledDetector も、同じフレームの配列を分けている)
+    let frame = source;
+    if (windows.length > 1) {
+      this.frameCanvas ??= document.createElement("canvas");
+      const fc = this.frameCanvas;
+      if (fc.width !== sw || fc.height !== sh) {
+        fc.width = sw;
+        fc.height = sh;
+      }
+      fc.getContext("2d").drawImage(source, 0, 0, sw, sh);
+      frame = fc;
+    }
     const perTile = [];
     for (const [x1, y1, x2, y2] of windows) {
-      perTile.push(await this._detectRegion(source, x1, y1, x2 - x1, y2 - y1));
+      perTile.push(await this._detectRegion(frame, x1, y1, x2 - x1, y2 - y1));
     }
     return {
       detections: windows.length === 1 ? perTile[0] : mergeTiles(windows, perTile, this.iou),
