@@ -54,6 +54,20 @@
 - **動画の受け取り方**: Google フォトの共有リンク (リンクを知っている人なら見られるもの) は、`curl` で取れた。iCloud Drive は、この Mac に同期されるので、そのフォルダを直接読める。Google ドライブのファイルは、リンク共有にしていないとログインが要り、連携 (コネクタ) は内容を文字列で返すので、動画のような大きいファイルには向かない。
 - Tapo のクラウドの動画は、保存期間 (30 日と想定) で消える。必要な動画は先に携帯へ保存してもらう。
 
+### 追加学習した (2026-12-01。ローカルのみ。公開していない)
+
+元の Dog Poop と、Tapo の動画 3 本 (2026-11-04 に 2 本、11-24 に 1 本。枠を付けたフンは 3 か所) から `training/video_tiles.py` で作ったタイル (学習用 966 枚、検証用 763 枚) を混ぜて、`best.pt` から Mac の GPU (MPS) で 30 エポック (約 55 分) 学習した。結果は `src/poopcam/models/poop-tapo.onnx` (Git の管理外)。学習にも検証にも使わなかった**別の日 (11-09) の動画** (別の形のフン 1 か所、0.5 秒おきの 48 コマ) での結果 (確信度 0.5 以上):
+
+| モデル | 画像全体 | 3x2 のタイル |
+|---|---|---|
+| 今までの `poop.onnx` | 見つけた 0/48、誤検出 0 | 見つけた 0/48、誤検出 3 (0.25 以上は 16) |
+| 追加学習 | 見つけた 0/48、誤検出 0 | **見つけた 48/48、誤検出 0** (0.25 以上は 1) |
+
+- **この成績を信じすぎない。** 本当に未知のフンは 1 か所だけで、48 コマは同じフンを見ている。検証にした動画のフンは、学習に使った動画と同じフンだったので、学習中の mAP50 0.999 は高すぎる。誤検出の割合は、フンのない映像でまだ測っていない。ignore にした場所 (トレーの上の黒い粒) は、誤検出に数えていない。
+- 使い方: `MODEL_PATH=src/poopcam/models/poop-tapo.onnx`、`TARGET_CLASSES=["Poop"]`、`CONFIDENCE_THRESHOLD=0.5`、`DETECT_TILE_COLS=3`、`DETECT_TILE_ROWS=2` (`DETECT_ROI` は設定しない)。タイルで学習したので、画像全体を 1 回で検出する使い方には合わない。
+- 作り方と評価のしかた: [training/README.md](../training/README.md) の「動画から追加学習する」。同じフンが写る動画は、必ず同じ `split` にする。
+- 公開するときの手順と、モデルカードの雛形: [publish-model.md](publish-model.md)。**ONNX にはローカルのパスが入っている**ので、公開前に `training/strip_onnx_metadata.py` で消す (今の `poop.onnx` にも、すでに入っている)。
+
 ## 公開しているもの
 
 Cloudflare Workers の静的アセット `poop-camera` に、2026-11-30 に `main` の 3a7900d (#7 のマージ。`sw.js` は v9) のブラウザ内検出版を公開し直しました。改名前の版 (PR #2 の d824f49) は置き換わり、画面のソースコードのリンクは新しい URL になっています。手順とやめ方は [deploy-cloudflare.md](deploy-cloudflare.md) です。
@@ -64,13 +78,21 @@ Cloudflare Workers の静的アセット `poop-camera` に、2026-11-30 に `mai
 
 ## 次にやること (優先順)
 
-1. **Tapo の映像で追加学習する。** 動画を集める (別の日・別の見た目のフン、フンのない場面) → フレームを取り出す → 枠を付ける (フンは動かないので、1 か所に枠を付けて、写っている区間のコマに広げる) → `training/runs/poop/weights/best.pt` から学習する (推論と同じ範囲・タイルの大きさで切り出して学習) → **動画ごとに分けて**評価する (同じ動画のコマは似ているので、コマ単位では分けない)。見逃しと、フンのない映像での誤検出の数を測る。
-2. 本物の Tapo に RTSP でつないで確かめる (`RtspCamera` は偽のカメラでしか試していない)。
-3. 古いスマホで速さを測る。公開した URL を開き、「画像を選んで検出」か「監視を開始」を試すと、画面に推論の時間 (ms) が出る。
-4. (提案・未承認) 端末に応じた検出場所の切り替え。下の節を参照。
-5. CI (GitHub Actions で `pytest`、`ruff check .`、`node --test tests/web/detector.test.mjs`) は、まだない。
-6. 同梱モデルを既定にするかを決める。
-7. 屋外の精度を上げる。[ScatSpotter](https://arxiv.org/abs/2412.16473) (屋外の犬のフンの画像 9,000 枚以上、CC BY 4.0) を追加で学習する案がある。使うときは `NOTICE.md` にクレジットを足す。競合の調査は [competitors.md](competitors.md) です。
+1. **本物の Tapo に RTSP でつないで、1 日、通知なしで動かし、誤検出を数える** (`RtspCamera` は偽のカメラでしか試していない)。Tapo アプリで「カメラのアカウント」を作り、同じネットワークの中で:
+   ```bash
+   CAMERA_BACKEND=rtsp RTSP_URL='rtsp://ユーザー名:パスワード@カメラのIP:554/stream1' \
+   MODEL_PATH=src/poopcam/models/poop-tapo.onnx TARGET_CLASSES='["Poop"]' CONFIDENCE_THRESHOLD=0.5 \
+   DETECT_TILE_COLS=3 DETECT_TILE_ROWS=2 DETECTION_INTERVAL_SEC=3 \
+   MIN_CONSECUTIVE_HITS=1 COOLDOWN_SEC=60 STORAGE_MAX_FILES=5000 poopcam --dry-run
+   ```
+   `--dry-run` は通知を送らないが、検出した画像を `captures/` に保存する。1 日後に見て、フンでないものを数える (通知に使う設定より厳しい数え方)。1 コマの処理時間 (タイル 6 枚で約 230 ms、Mac) と、4K を読む負荷も確かめる。ラズパイで動かすなら、そこでも測る。
+2. **動画を増やして、再学習する。** 別の日・別の見た目のフン (細くて黒い・緑がかった・形の違うもの)、フンのない 1 日分の映像、フンが出る前後。学習に使っていない日の動画で、見逃しと誤検出を測る。
+3. モデルを公開する準備 (`publish-model.md`)。実際の公開 (Release の作成) は、評価と中身を確かめてから。
+4. 古いスマホで速さを測る。公開した URL を開き、「画像を選んで検出」か「監視を開始」を試すと、画面に推論の時間 (ms) が出る。
+5. (提案・未承認) 端末に応じた検出場所の切り替え。下の節を参照。
+6. CI (GitHub Actions で `pytest`、`ruff check .`、`node --test tests/web/detector.test.mjs`) は、まだない。
+7. 同梱モデルを既定にするかを決める。
+8. 屋外の精度を上げる。[ScatSpotter](https://arxiv.org/abs/2412.16473) (屋外の犬のフンの画像 9,000 枚以上、CC BY 4.0) を追加で学習する案がある。使うときは `NOTICE.md` にクレジットを足す。競合の調査は [competitors.md](competitors.md) です。
 
 ## 提案: 端末に応じて検出場所を切り替える (未承認・未着手)
 
