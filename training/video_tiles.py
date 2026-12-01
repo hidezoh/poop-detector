@@ -13,7 +13,7 @@
     python training/video_tiles.py candidates VIDEO --out DIR
     python training/video_tiles.py check   CONFIG --out DIR
     python training/video_tiles.py build   CONFIG --out DIR
-    python training/video_tiles.py evaluate CONFIG --models 今=poop.onnx 追加学習=poop-tapo.onnx
+    python training/video_tiles.py evaluate CONFIG --models 今=poop.onnx 追加学習=poop-overhead.onnx
 
 設定ファイルの書き方は training/video_tiles.example.yaml。
 映像や、そこから作った画像・ラベルは、家の中が写るので公開しない
