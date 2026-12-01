@@ -121,6 +121,17 @@ TARGET_CLASSES=["poop"]
 sudo systemctl restart poopcam
 ```
 
+## 6. 学習したモデルを公開するとき
+
+ONNX には、学習したときのファイルの場所 (`/Users/<ユーザー名>/...`) が入ります。公開する前に消します。
+
+```bash
+python training/strip_onnx_metadata.py src/poopcam/models/poop.onnx -o dist/poop.onnx
+```
+
+家の中の映像から作った学習データや、`training/runs/` の中の画像は、公開しません。
+手順 (Release に置く、モデルカードの雛形、ライセンス) は [docs/publish-model.md](../docs/publish-model.md) です。
+
 ## 参考: YOLO-World (学習なし) は犬のフンには使えなかった
 
 YOLO-World は、検出したいものを文字で指定できるモデルです。`export_onnx.py --classes` で
