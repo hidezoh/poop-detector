@@ -5,7 +5,7 @@
 - ONNX Runtime Web (MIT) を jsDelivr から取得する。バージョンとハッシュは固定。
   実行時に外部の CDN は使わない (映像を端末の外に出さないため、配信元に置いたものだけを読む)。
 - モデルを置き、クラス名を model.json に書き出す (ブラウザは ONNX のメタデータを読めないため)。
-  既定は、GitHub の Releases に公開した poop-tapo v1 (ハッシュを固定して取得)。
+  既定は、GitHub の Releases に公開した poop-overhead v1 (ハッシュを固定して取得)。
   --model で、手元のモデル (src/poopcam/models/poop.onnx など) を使える。
 - vendor/ は 30MB を超えるので Git には入れない (.gitignore 済み)。
   静的ホスティングに載せる前に実行する。
@@ -27,7 +27,7 @@ VENDOR = ROOT / "web-camera" / "vendor"
 # 公開版の既定のモデル: 天井の 4K カメラ向けに追加学習したもの。一般の写真でも、同梱の poop.onnx と
 # 同じくらい見つける (docs/decisions.md)。天井の 4K の映像は、タイルに分けて検出する
 RELEASE_MODEL_URL = (
-    "https://github.com/hidezoh/poopcam/releases/download/poop-tapo-v1/poop-tapo.onnx"
+    "https://github.com/hidezoh/poopcam/releases/download/poop-overhead-v1/poop-overhead.onnx"
 )
 RELEASE_MODEL_SHA256 = "1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5"
 
@@ -85,9 +85,9 @@ def fetch_release_model() -> Path:
     VENDOR.mkdir(parents=True, exist_ok=True)
     dest = VENDOR / "model.onnx"
     if dest.exists() and sha256(dest) == RELEASE_MODEL_SHA256:
-        print("  済み  poop-tapo.onnx")
+        print("  済み  poop-overhead.onnx")
     else:
-        print("  取得  poop-tapo.onnx")
+        print("  取得  poop-overhead.onnx")
         download(RELEASE_MODEL_URL, dest, RELEASE_MODEL_SHA256)
     return dest
 
@@ -103,7 +103,7 @@ def class_names(model: Path) -> list[str]:
 def main() -> None:
     p = argparse.ArgumentParser(description="ブラウザ検出用の vendor/ を用意する")
     p.add_argument("--model", type=Path, default=None,
-                   help="手元のモデル (省略すると、公開した poop-tapo v1 を取得する)")
+                   help="手元のモデル (省略すると、公開した poop-overhead v1 を取得する)")
     p.add_argument("--target", nargs="+", default=["Poop"], help="知らせる対象にするクラス")
     args = p.parse_args()
 
@@ -111,7 +111,7 @@ def main() -> None:
     fetch_ort()
 
     if args.model is None:
-        print("モデル (GitHub の Releases の poop-tapo v1)")
+        print("モデル (GitHub の Releases の poop-overhead v1)")
         model = fetch_release_model()
     else:
         model = args.model
@@ -127,7 +127,7 @@ def main() -> None:
         + "\n",
         encoding="utf-8",
     )
-    label = "poop-tapo v1 (Releases)" if args.model is None else model.name
+    label = "poop-overhead v1 (Releases)" if args.model is None else model.name
     print(f"モデル {label} → {VENDOR / 'model.onnx'}  クラス {names}  対象 {args.target}")
 
 

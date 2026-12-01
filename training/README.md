@@ -114,24 +114,24 @@ names:
    ```
 5. タイルの画像とラベル (YOLO 形式) と `data.yaml` を書き出します。
    ```bash
-   python training/video_tiles.py build 設定.yaml --out training/dataset/tapo-tiles
+   python training/video_tiles.py build 設定.yaml --out training/dataset/overhead-tiles
    ```
 6. 元のデータと混ぜて、学習済みの重みから追加学習します。`data.yaml` には、元のデータの分割
    (`training/runs/poop/split/` に、`train.py` が作ります) と、タイルのフォルダを、**絶対パス**で並べて書きます。
    ```yaml
-   train: [/絶対パス/training/runs/poop/split/train/images, /絶対パス/training/dataset/tapo-tiles/train/images]
-   val: [/絶対パス/training/runs/poop/split/val/images, /絶対パス/training/dataset/tapo-tiles/val/images]
+   train: [/絶対パス/training/runs/poop/split/train/images, /絶対パス/training/dataset/overhead-tiles/train/images]
+   val: [/絶対パス/training/runs/poop/split/val/images, /絶対パス/training/dataset/overhead-tiles/val/images]
    names: {0: Home, 1: Poop}
    ```
    ```bash
-   python training/train.py --data training/dataset/tapo-tiles/data.yaml \
-       --model training/runs/poop/weights/best.pt --epochs 30 --device mps --name poop-tapo
-   python training/export_onnx.py --weights training/runs/poop-tapo/weights/best.pt --output poop-tapo.onnx
+   python training/train.py --data training/dataset/overhead-tiles/data.yaml \
+       --model training/runs/poop/weights/best.pt --epochs 30 --device mps --name poop-overhead
+   python training/export_onnx.py --weights training/runs/poop-overhead/weights/best.pt --output poop-overhead.onnx
    ```
 7. **学習に使っていない動画**で、見逃しと誤検出を数えます。
    ```bash
    python training/video_tiles.py evaluate 設定.yaml --layouts 1x1 3x2 \
-       --models 今=src/poopcam/models/poop.onnx 追加学習=src/poopcam/models/poop-tapo.onnx
+       --models 今=src/poopcam/models/poop.onnx 追加学習=src/poopcam/models/poop-overhead.onnx
    ```
 
 注意:
@@ -147,7 +147,7 @@ names:
 
 元の Dog Poop と、Tapo の動画 3 本 (2 日分。枠を付けたフンは 3 か所) から作ったタイル (学習用 966 枚、検証用 763 枚) を
 混ぜて、`training/runs/poop/weights/best.pt` から Mac の GPU (`--device mps`) で 30 エポック (約 55 分) 学習しました。
-できたモデルは、パスを消して、GitHub の [Releases (poop-tapo-v1)](https://github.com/hidezoh/poopcam/releases/tag/poop-tapo-v1) に
+できたモデルは、パスを消して、GitHub の [Releases (poop-overhead-v1)](https://github.com/hidezoh/poopcam/releases/tag/poop-overhead-v1) に
 公開しました (2026-12-02。モデルカードも同じページ)。リポジトリには入れていません。家の映像・タイル画像は公開していません。
 
 学習にも検証にも使っていない**別の日の動画** (別の形のフン 1 か所、0.5 秒おきの 48 コマ) での結果 (確信度 0.5 以上):
@@ -161,7 +161,7 @@ names:
 - 学習中の mAP50 (0.999) は、検証用の動画のフンが学習用の動画と同じフンだったので、高く出すぎています。
 - 一般の写真 (元の Dog Poop の検証用 184 枚、フン 153 個、タイルなし) では、同梱の `poop.onnx` と同じく 152 個を見つけ、
   誤検出は 4 (同梱は 2) でした。
-- 使い方: `MODEL_PATH=src/poopcam/models/poop-tapo.onnx`、`TARGET_CLASSES=["Poop"]`、`CONFIDENCE_THRESHOLD=0.5`、
+- 使い方: `MODEL_PATH=src/poopcam/models/poop-overhead.onnx`、`TARGET_CLASSES=["Poop"]`、`CONFIDENCE_THRESHOLD=0.5`、
   `DETECT_TILE_COLS=3` (4 でも可)、`DETECT_TILE_ROWS=2` (`DETECT_ROI` は設定しない)。
 
 ## 4. 学習

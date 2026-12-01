@@ -1,7 +1,7 @@
 """ONNX モデルのメタデータから、学習した環境のパス (ユーザー名など) を消す。
 
-    python training/strip_onnx_metadata.py poop-tapo.onnx -o poop-tapo.clean.onnx
-    python training/strip_onnx_metadata.py poop-tapo.onnx --in-place
+    python training/strip_onnx_metadata.py poop-overhead.onnx -o poop-overhead.clean.onnx
+    python training/strip_onnx_metadata.py poop-overhead.onnx --in-place
 
 ultralytics がエクスポートした ONNX には、学習したときのファイルの場所 (例: /Users/<ユーザー名>/...)
 が description に入る。モデルを公開する前に、このスクリプトで消す。
