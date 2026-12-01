@@ -38,7 +38,13 @@ let lastResult = null;
 let lastResultAt = 0;
 const captureCanvas = document.createElement("canvas");
 const still = $("still");
-let showingStill = false; // 「画像を選んで検出」の画像を表示中
+let showingStill = false; // 「画像・動画を選んで検出」の画像を表示中
+// 「画像・動画を選んで検出」の動画を流している (カメラの代わり)。通知は送らず、
+// 「何回続けて見つけたら通知になるか」は videoGate で、動画の再生位置を時計にして数える
+let fileVideo = false;
+let fileVideoUrl = null;
+let videoGate = null;
+let videoStats = null;
 let serverless = false;   // 検出サーバーがない (静的ホスティングなど) → ブラウザ内で検出する
 let detectorPromise = null;
 let audioCtx = null;
@@ -159,7 +165,9 @@ settingsDialog.addEventListener("close", async () => {
     token: f.token.value.trim(),
   };
   saveSettings(settings);
-  const wasRunning = running || starting;
+  // 選んだ動画を流している間は止めない (送信間隔・画像の大きさは、次のコマから新しい設定を使う)。
+  // 止めて start() し直すと、動画ではなくカメラが起動してしまう
+  const wasRunning = (running || starting) && !fileVideo;
   if (wasRunning) await stop();
   // 実行環境を変えたときだけ作り直す (送信間隔などを変えただけなら、モデルを読み直さない)
   if (settings.backend !== previous.backend) await releaseDetector();
@@ -181,7 +189,9 @@ function showResult(r, elapsedMs) {
     : `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms / 往復 ${Math.round(elapsedMs)} ms`;
   if (r.notified.length) {
     const last = $("last");
-    last.textContent = `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.join(", ")}`;
+    last.textContent = fileVideo
+      ? `🔔 動画の ${formatTime(video.currentTime)} で、通知の条件を満たしました (確認用なので送っていません): ${r.notified.join(", ")}`
+      : `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.join(", ")}`;
     last.className = "alert";
     navigator.vibrate?.([200, 100, 200]);
     if (r.local) beep();
@@ -314,6 +324,7 @@ function connectWs() {
 
 async function tick() {
   if (!running) return;
+  if (fileVideo && video.ended) { finishFileVideo(); return; }
   timer = setTimeout(tick, settings.interval * 1000);
   if (inFlight || !video.videoWidth) return;
   // 推論や送信を待つ間に停止 (と再開) したら、その結果は捨てる。表示・音・通知の判定を変えず、
@@ -328,9 +339,27 @@ async function tick() {
       const r = await det.detect(video, video.videoWidth, video.videoHeight);
       if (!current()) return;
       Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
-      r.notified = gate.update(r.detections.map((d) => d.label));
-      setState(`監視中 (このブラウザの中 / ${r.backend})`, "ok");
+      r.notified = (fileVideo ? videoGate : gate).update(r.detections.map((d) => d.label));
+      if (fileVideo) countVideoFrame(r);
+      setState(fileVideo ? fileVideoState() : `監視中 (このブラウザの中 / ${r.backend})`, "ok");
       showResult(r, r.inference_ms);
+    } catch (e) {
+      if (current()) setState(`エラー: ${e.message}`, "error");
+    } finally {
+      if (id === startId) inFlight = false;
+    }
+    return;
+  }
+  if (fileVideo) {
+    // 選んだ動画は、通知を送らずに (notify=false)、HTTP で 1 コマずつサーバーで確かめる
+    inFlight = true;
+    try {
+      const { result, elapsedMs } = await sendHttp(await captureJpeg(), { notify: false });
+      if (!current()) return;
+      result.notified = videoGate.update(result.detections.map((d) => d.label));
+      countVideoFrame(result);
+      setState(fileVideoState(), "ok");
+      showResult(result, elapsedMs);
     } catch (e) {
       if (current()) setState(`エラー: ${e.message}`, "error");
     } finally {
@@ -396,17 +425,108 @@ function hideStill() {
   still.removeAttribute("src");
 }
 
-// ---------- デモ: 画像を選んで検出 (通知は送らない) ----------
+// ---------- 確認用: 動画を選んで検出 (カメラの代わりに流す。通知は送らない) ----------
+
+const formatTime = (sec) => {
+  const s = Math.max(0, Math.floor(sec || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+const isVideoFile = (file) =>
+  file.type.startsWith("video/") || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
+
+function clearFileVideo() {
+  if (!fileVideoUrl) return;
+  video.removeAttribute("src");
+  video.load(); // 読み込んでいた動画を手放す
+  URL.revokeObjectURL(fileVideoUrl);
+  fileVideoUrl = null;
+  fileVideo = false;
+}
+
+function countVideoFrame(r) {
+  videoStats.frames += 1;
+  if (r.detections.length) videoStats.detected += 1;
+  if (r.notified.length) {
+    videoStats.notified += 1;
+    videoStats.firstNotifiedAt ??= video.currentTime;
+  }
+}
+
+function fileVideoState() {
+  const s = videoStats;
+  return `動画を検出中 ${formatTime(video.currentTime)} / ${formatTime(video.duration)} ` +
+    `(送ったコマ ${s.frames}・検出あり ${s.detected})`;
+}
+
+/** 動画の終わり。最後のコマは表示したまま、結果をまとめて出す。 */
+function finishFileVideo() {
+  running = false;
+  clearTimeout(timer);
+  inFlight = false;
+  stage.classList.remove("running");
+  toggleBtn.textContent = "監視を開始";
+  const s = videoStats;
+  const first = s.firstNotifiedAt === null ? "" : ` (最初は ${formatTime(s.firstNotifiedAt)})`;
+  setState(`動画の終わり: 送ったコマ ${s.frames}、検出あり ${s.detected}、` +
+    `通知の条件を満たした ${s.notified} 回${first}`, s.detected ? "ok" : "idle");
+}
+
+async function startFileVideo(file) {
+  if (running || starting) await stop();
+  const id = ++startId; // 待つ間に別の操作をしたら、この続きはやめる
+  const current = () => id === startId;
+  hideStill();
+  clearFileVideo();
+  fileVideoUrl = URL.createObjectURL(file);
+  fileVideo = true;
+  video.srcObject = null;
+  video.src = fileVideoUrl;
+  video.loop = false;
+  starting = true;
+  toggleBtn.textContent = "起動を中止";
+  setState("動画を読み込み中…", "busy");
+  try {
+    await video.play();
+  } catch (e) {
+    if (!current()) return;
+    starting = false;
+    toggleBtn.textContent = "監視を開始";
+    clearFileVideo();
+    setState(`動画を再生できません: ${e.name} (この端末で再生できる形式か確かめてください)`, "error");
+    return;
+  }
+  if (!current()) return;
+  audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+  audioCtx.resume?.();
+  if (settings.transport !== "browser") await probeServer();
+  if (!current()) return;
+  // サーバーの既定 (MIN_CONSECUTIVE_HITS=3、COOLDOWN_SEC=600) と同じ数え方を、動画の再生位置で行う
+  videoGate = new Gate({ minHits: 3, cooldownSec: 600, clock: () => video.currentTime });
+  videoStats = { frames: 0, detected: 0, notified: 0, firstNotifiedAt: null };
+  lastResult = null;
+  $("last").textContent = "";
+  starting = false;
+  running = true;
+  stage.classList.add("running");
+  toggleBtn.textContent = "監視を停止";
+  setState(useBrowser() ? "モデルを読み込み中…" : "動画を検出中…", "busy");
+  tick();
+}
+
+// ---------- 確認用: 画像・動画を選んで検出 (通知は送らない) ----------
 
 $("upload").addEventListener("change", async (ev) => {
   const file = ev.target.files?.[0];
   ev.target.value = ""; // 同じ画像をもう一度選べるように
   if (!file) return;
+  if (isVideoFile(file)) { await startFileVideo(file); return; }
   if (running || starting) await stop();
   // この画像の検出の番号。待つ間に監視を始めたり別の画像を選んだりしたら、この結果は表示しない
   const id = ++startId;
   const current = () => id === startId;
   hideStill();
+  clearFileVideo(); // 終わった動画の最後のコマが、画像の後ろに残らないように
   still.src = URL.createObjectURL(file);
   try {
     await still.decode();
@@ -455,6 +575,7 @@ async function start() {
   const id = ++startId;
   const cancelled = () => id !== startId; // 起動の途中で stop() が呼ばれた
   hideStill();
+  clearFileVideo(); // 選んだ動画の最後のコマが残っていれば片付ける
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     setState("カメラを使うには HTTPS で開いてください", "error");
     return;
@@ -523,6 +644,7 @@ async function stop() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   video.srcObject = null;
+  clearFileVideo();
   // 解放は待たない (待つ間に次の start() が割り込んで、停止の表示と食い違わないように)
   wakeLock?.release().catch(() => {});
   wakeLock = null;
