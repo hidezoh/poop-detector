@@ -186,6 +186,13 @@ settingsDialog.addEventListener("close", async () => {
   // 選んだ動画を流している間は止めない (送信間隔・画像の大きさは、次のコマから新しい設定を使う)。
   // 止めて start() し直すと、動画ではなくカメラが起動してしまう
   const wasRunning = (running || starting) && !fileVideo;
+  // 動画を流したまま、送信方法をサーバーへ変えたときは、サーバーがあるかを確かめ直す。
+  // 「このブラウザの中で検出」で始めたときは確かめていないので、サーバーがない (静的ホスティング) のに
+  // 送り続けてしまう。ないと分かれば、ブラウザの中での検出を続ける
+  if (fileVideo && (running || starting) && settings.transport !== "browser"
+      && settings.transport !== previous.transport) {
+    await probeServer();
+  }
   if (wasRunning) await stop();
   // 実行環境を変えたときだけ作り直す (送信間隔などを変えただけなら、モデルを読み直さない)
   if (settings.backend !== previous.backend) await releaseDetector();
