@@ -102,10 +102,25 @@ def test_failed_open_returns_false_and_releases():
     assert cam.step() is True
 
 
-def test_mask_url_hides_credentials():
-    assert mask_url(URL) == "rtsp://***@192.168.0.10:554/stream1"
-    assert mask_url("rtsp://192.168.0.10/stream1") == "rtsp://192.168.0.10/stream1"
-    assert "s3cret" not in mask_url(URL)
+def test_mask_url_keeps_only_scheme_and_host():
+    assert mask_url(URL) == "rtsp://192.168.0.10:554"
+    assert mask_url("rtsp://192.168.0.10/stream1") == "rtsp://192.168.0.10"
+    assert mask_url("rtsp://192.168.0.10:554") == "rtsp://192.168.0.10:554"
+
+
+@pytest.mark.parametrize("url", [
+    "rtsp://user:p@ss@192.168.0.10:554/stream1",             # パスワードに @ (エンコード忘れ)
+    "rtsp://user:pa/ss@192.168.0.10:554/stream1",            # パスワードに /
+    "rtsp://user:pa?ss#x@192.168.0.10:554/stream1",          # パスワードに ? と #
+    "rtsp://user:s3cret@192.168.0.10:554/live?token=tk3n",   # クエリに秘密
+])
+def test_mask_url_never_leaks_secrets(url):
+    assert mask_url(url) == "rtsp://192.168.0.10:554"
+
+
+def test_mask_url_does_not_echo_something_that_is_not_a_url():
+    assert mask_url("user:s3cret@192.168.0.10") == "***"
+    assert mask_url("") == "***"
 
 
 def test_logs_never_contain_the_password(caplog):
@@ -118,27 +133,54 @@ def test_logs_never_contain_the_password(caplog):
     assert "s3cret" not in caplog.text
 
 
+class EndlessCapture:
+    """同じコマを返し続ける偽の VideoCapture。"""
+
+    def isOpened(self):  # noqa: N802
+        return True
+
+    def read(self):
+        time.sleep(0.005)
+        return True, frame(7)
+
+    def release(self):
+        pass
+
+
+def wait_for_frame(cam: RtspCamera, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while cam.read() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return cam.read() is not None
+
+
 def test_background_thread_reads_and_stops():
-    class Endless:
-        def isOpened(self):  # noqa: N802
-            return True
-
-        def read(self):
-            time.sleep(0.005)
-            return True, frame(7)
-
-        def release(self):
-            pass
-
-    cam = RtspCamera(URL, capture_factory=lambda _u: Endless())
+    cam = RtspCamera(URL, capture_factory=lambda _u: EndlessCapture())
     try:
-        deadline = time.monotonic() + 3
-        while cam.read() is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert cam.read() is not None
+        assert wait_for_frame(cam)
     finally:
         cam.close()
     assert not any(t.name == "rtsp-reader" and t.is_alive() for t in threading.enumerate())
+
+
+def test_unexpected_error_keeps_the_reader_alive_and_does_not_log_the_url(caplog):
+    caplog.set_level(logging.DEBUG)
+    calls = []
+
+    def factory(url):
+        calls.append(url)
+        if len(calls) == 1:
+            raise RuntimeError(f"cannot open {url}")   # メッセージに、パスワード入りの URL が入る
+        return EndlessCapture()
+
+    cam = RtspCamera(URL, capture_factory=factory, reconnect_delay_sec=0.01)
+    try:
+        assert wait_for_frame(cam)                      # 1 回目の例外のあとも、つなぎ直して読めた
+    finally:
+        cam.close()
+    assert len(calls) >= 2
+    assert "RuntimeError" in caplog.text                # 型の名前は残す
+    assert "s3cret" not in caplog.text and "cannot open" not in caplog.text
 
 
 def test_open_camera_requires_rtsp_url():

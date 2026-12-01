@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -75,8 +76,17 @@ class OpenCVCamera:
 
 
 def mask_url(url: str) -> str:
-    """rtsp://ユーザー:パスワード@host/... の認証情報を隠す (ログ用)。"""
-    return re.sub(r"://[^/@]*@", "://***@", url)
+    """ログに出してよい形 (スキームとホスト:ポートだけ) にする。
+
+    認証情報・パス・クエリは出さない (カメラによっては、パスやクエリにも秘密が入る)。
+    パスワードに @ や / ? # が入っていても漏れないよう、最後の @ より後ろだけをホストとして扱う。
+    URL の形でなければ、中身を出さない。
+    """
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return "***"
+    host = re.split(r"[/?#]", rest.rpartition("@")[2], maxsplit=1)[0]
+    return f"{scheme}://{host}"
 
 
 class RtspCamera:
@@ -126,13 +136,27 @@ class RtspCamera:
                 self._frame_at = self._clock()
             return True
         logger.warning("RTSP のフレーム取得に失敗したので、つなぎ直します: %s", mask_url(self._url))
-        self._cap.release()
-        self._cap = None
+        self._drop_capture()
         return False
+
+    def _drop_capture(self) -> None:
+        cap, self._cap = self._cap, None
+        if cap is not None:
+            with contextlib.suppress(Exception):
+                cap.release()
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            if not self.step():
+            try:
+                ok = self.step()
+            except Exception as e:
+                # 想定外の例外でスレッドが止まると、映像が二度と来なくなる。
+                # 例外のメッセージには URL (パスワード) が入りうるので、型の名前だけをログに出す
+                logger.error("RTSP の読み取りで想定外のエラー (%s): つなぎ直します",
+                             type(e).__name__)
+                self._drop_capture()
+                ok = False
+            if not ok:
                 self._stop.wait(self._reconnect_delay)
 
     def read(self) -> np.ndarray | None:
