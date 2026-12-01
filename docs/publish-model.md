@@ -13,6 +13,8 @@
 
 家の中の映像から作ったデータは、公開リポジトリにも Release にも入れません。モデルだけを公開します。
 
+**モデルの名前・タイトル・モデルカードの説明に、カメラのメーカー名・商品名を入れません。** 用途 (天井から見下ろすカメラ向け、など) で名付けます (例: `poop-overhead`)。
+
 ## ライセンスの確認
 
 - ベースの YOLOv8 (ultralytics) は **AGPL-3.0**、元の学習データ (Dog Poop) は **CC BY 4.0** です。
@@ -35,7 +37,7 @@
 ONNX には、学習したときのファイルの場所 (`/Users/<ユーザー名>/...`) が入ります。
 
 ```bash
-python training/strip_onnx_metadata.py src/poopcam/models/poop-tapo.onnx -o dist/poop-tapo.onnx
+python training/strip_onnx_metadata.py src/poopcam/models/poop-overhead.onnx -o dist/poop-overhead.onnx
 ```
 
 - 絶対パスを、ファイル名だけにします。クラス名 (`names`)、ライセンス、URL は残ります。
@@ -45,18 +47,18 @@ python training/strip_onnx_metadata.py src/poopcam/models/poop-tapo.onnx -o dist
 確認します (何も表示されなければ、パスは残っていません)。
 
 ```bash
-grep -a -c "/Users/\|/home/" dist/poop-tapo.onnx    # 0 になること
+grep -a -c "/Users/\|/home/" dist/poop-overhead.onnx    # 0 になること
 ```
 
 ### 3. ハッシュを控える
 
 ```bash
-shasum -a 256 dist/poop-tapo.onnx
+shasum -a 256 dist/poop-overhead.onnx
 ```
 
 ### 4. モデルカードを書く
 
-下の雛形を埋めて、`dist/poop-tapo.md` に保存します。**使い方 (タイル分割の設定) を必ず書いてください。**
+下の雛形を埋めて、`dist/poop-overhead.md` に保存します。**使い方 (タイル分割の設定) を必ず書いてください。**
 タイルで学習したモデルは、画像全体を 1 回で検出する使い方では、働きません。
 
 ### 5. GitHub の Releases に置く
@@ -64,26 +66,26 @@ shasum -a 256 dist/poop-tapo.onnx
 ファイルは約 12MB あります。Git のリポジトリに入れると、履歴が増え続けて、あとから消せません。Releases に置きます。
 
 ```bash
-gh release create poop-tapo-v1 dist/poop-tapo.onnx \
-    --title "poop-tapo v1 (Tapo の天井映像向け)" --notes-file dist/poop-tapo.md
+gh release create poop-overhead-v1 dist/poop-overhead.onnx \
+    --title "poop-overhead v1 (天井から見下ろす 4K カメラ向け)" --notes-file dist/poop-overhead.md
 ```
 
-**これが、実際の公開です。** 実行する前に、`dist/poop-tapo.onnx` と `dist/poop-tapo.md` の中身を、もう一度確かめてください。
+**これが、実際の公開です。** 実行する前に、`dist/poop-overhead.onnx` と `dist/poop-overhead.md` の中身を、もう一度確かめてください。
 公開したあとの削除や差し替えは、すでにダウンロードされたものには効きません。
 
 ### 6. 使う側の手順を、README に足す
 
 ```bash
-curl -L -o src/poopcam/models/poop-tapo.onnx <Release のファイルの URL>
-shasum -a 256 src/poopcam/models/poop-tapo.onnx    # モデルカードのハッシュと同じこと
+curl -L -o src/poopcam/models/poop-overhead.onnx <Release のファイルの URL>
+shasum -a 256 src/poopcam/models/poop-overhead.onnx    # モデルカードのハッシュと同じこと
 ```
 
 ## モデルカードの雛形
 
 ```markdown
-# poop-tapo v1
+# poop-overhead v1
 
-天井から見下ろす魚眼カメラ (Tapo) の映像で、犬のフンを検出するモデルです。YOLOv8n を、
+天井から見下ろす 4K の魚眼カメラ (見守りカメラ) の映像で、犬のフンを検出するモデルです。YOLOv8n を、
 [Dog Poop](https://universe.roboflow.com/cj-capstone/dog-poop-13vwg) と、作者が撮影した映像から作ったタイルで追加学習しました。
 
 - クラス: `Home` (0)、`Poop` (1)。通知の対象は `Poop` だけにしてください (大文字・小文字を区別)
@@ -94,7 +96,7 @@ shasum -a 256 src/poopcam/models/poop-tapo.onnx    # モデルカードのハッ
 
 画像全体を 1 回で検出する使い方では、見つかりません。
 
-    MODEL_PATH=src/poopcam/models/poop-tapo.onnx
+    MODEL_PATH=src/poopcam/models/poop-overhead.onnx
     TARGET_CLASSES=["Poop"]
     CONFIDENCE_THRESHOLD=0.5
     DETECT_TILE_COLS=3

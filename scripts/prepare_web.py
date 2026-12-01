@@ -4,8 +4,9 @@
 
 - ONNX Runtime Web (MIT) を jsDelivr から取得する。バージョンとハッシュは固定。
   実行時に外部の CDN は使わない (映像を端末の外に出さないため、配信元に置いたものだけを読む)。
-- poop.onnx をコピーし、クラス名を model.json に書き出す
-  (ブラウザは ONNX のメタデータを読めないため)。
+- モデルを置き、クラス名を model.json に書き出す (ブラウザは ONNX のメタデータを読めないため)。
+  既定は、GitHub の Releases に公開した poop-overhead v1 (ハッシュを固定して取得)。
+  --model で、手元のモデル (src/poopcam/models/poop.onnx など) を使える。
 - vendor/ は 30MB を超えるので Git には入れない (.gitignore 済み)。
   静的ホスティングに載せる前に実行する。
 """
@@ -23,7 +24,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "web-camera" / "vendor"
-DEFAULT_MODEL = ROOT / "src" / "poopcam" / "models" / "poop.onnx"
+# 公開版の既定のモデル: 天井の 4K カメラ向けに追加学習したもの。一般の写真でも、同梱の poop.onnx と
+# 同じくらい見つける (docs/decisions.md)。天井の 4K の映像は、タイルに分けて検出する
+RELEASE_MODEL_URL = (
+    "https://github.com/hidezoh/poopcam/releases/download/poop-overhead-v1/poop-overhead.onnx"
+)
+RELEASE_MODEL_SHA256 = "1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5"
 
 ORT_VERSION = "1.22.0"
 ORT_BASE = f"https://cdn.jsdelivr.net/npm/onnxruntime-web@{ORT_VERSION}/dist/"
@@ -74,6 +80,18 @@ def fetch_ort() -> None:
         download(ORT_BASE + name, dest, digest)
 
 
+def fetch_release_model() -> Path:
+    """公開したモデルを vendor/ に取得し、ハッシュを確かめる (すでに同じものがあれば取得しない)。"""
+    VENDOR.mkdir(parents=True, exist_ok=True)
+    dest = VENDOR / "model.onnx"
+    if dest.exists() and sha256(dest) == RELEASE_MODEL_SHA256:
+        print("  済み  poop-overhead.onnx")
+    else:
+        print("  取得  poop-overhead.onnx")
+        download(RELEASE_MODEL_URL, dest, RELEASE_MODEL_SHA256)
+    return dest
+
+
 def class_names(model: Path) -> list[str]:
     import onnxruntime as ort
 
@@ -84,25 +102,33 @@ def class_names(model: Path) -> list[str]:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="ブラウザ検出用の vendor/ を用意する")
-    p.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    p.add_argument("--model", type=Path, default=None,
+                   help="手元のモデル (省略すると、公開した poop-overhead v1 を取得する)")
     p.add_argument("--target", nargs="+", default=["Poop"], help="知らせる対象にするクラス")
     args = p.parse_args()
 
     print(f"ONNX Runtime Web {ORT_VERSION}")
     fetch_ort()
 
-    names = class_names(args.model)
+    if args.model is None:
+        print("モデル (GitHub の Releases の poop-overhead v1)")
+        model = fetch_release_model()
+    else:
+        model = args.model
+    names = class_names(model)
     unknown = set(args.target) - set(names)
     if unknown:
         raise SystemExit(f"モデルにないクラスです: {sorted(unknown)} (あるのは {names})")
     VENDOR.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(args.model, VENDOR / "model.onnx")
+    if model != VENDOR / "model.onnx":
+        shutil.copy2(model, VENDOR / "model.onnx")
     (VENDOR / "model.json").write_text(
         json.dumps({"names": names, "target_classes": args.target}, ensure_ascii=False, indent=2)
         + "\n",
         encoding="utf-8",
     )
-    print(f"モデル {args.model.name} → {VENDOR / 'model.onnx'}  クラス {names}  対象 {args.target}")
+    label = "poop-overhead v1 (Releases)" if args.model is None else model.name
+    print(f"モデル {label} → {VENDOR / 'model.onnx'}  クラス {names}  対象 {args.target}")
 
 
 if __name__ == "__main__":

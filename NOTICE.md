@@ -31,6 +31,7 @@
 | 名前 | ライセンス | 用途 |
 |---|---|---|
 | YOLOv8 / ultralytics (Ultralytics) | AGPL-3.0 | 学習・ONNX 変換のベース。ラズパイでの推論には使わない |
+| poop-overhead v1 (`poop-overhead.onnx`、[GitHub の Releases](https://github.com/hidezoh/poopcam/releases/tag/poop-overhead-v1)) | AGPL-3.0。学習データの一部は Dog Poop (CC BY 4.0) | `poop.onnx` を、Dog Poop と、作者が撮影した映像から作ったタイル (非公開) で追加学習したもの。天井の 4K カメラ向け。公開版の PWA (ブラウザ内検出) の既定のモデル。再配布するときは、上の学習データの表示を付けてください |
 
 ## ライブラリ
 
