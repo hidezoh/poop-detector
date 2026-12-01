@@ -73,6 +73,15 @@
             <option value="webgpu">WebGPU (GPU)</option>
           </select>
         </label>
+        <label>ブラウザ内検出のタイル分割 (4K など大きな映像の小さなフン向け)
+          <select name="tiles">
+            <option value="1x1">なし (画像全体を 1 回で)</option>
+            <option value="2x2">2x2 (推論 4 回)</option>
+            <option value="3x2">3x2 (推論 6 回)</option>
+            <option value="4x2">4x2 (推論 8 回)</option>
+            <option value="4x3">4x3 (推論 12 回)</option>
+          </select>
+        </label>
         <label>送信画像の長辺 (px)
           <select name="maxSide">
             <option value="auto">自動 (選んだ画像・動画は元の大きさ、カメラは 960)</option>

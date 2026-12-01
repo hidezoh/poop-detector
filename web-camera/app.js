@@ -18,10 +18,19 @@ const settingsForm = $("settingsForm");
 
 const STORAGE_KEY = "poop-camera-settings";
 const DEFAULTS = {
-  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", maxSide: "auto", facing: "environment", token: "",
+  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", tiles: "1x1", maxSide: "auto",
+  facing: "environment", token: "",
 };
 // 「送信画像の長辺」で選べる大きさ (ほかは「自動」)
 const MAX_SIDES = [640, 1280, 1920, 3840];
+// ブラウザ内検出のタイル分割で選べる「列x行」(ほかは分けない)。サーバーの DETECT_TILE_COLS / ROWS と同じ意味
+const TILE_LAYOUTS = ["1x1", "2x2", "3x2", "4x2", "4x3"];
+const parseTiles = (v) => (TILE_LAYOUTS.includes(v) ? v : "1x1");
+/** ブラウザ内検出に渡すタイルの数。重なりはサーバーの既定 (DETECT_TILE_OVERLAP=0.2) と同じ。 */
+function tileOptions() {
+  const [cols, rows] = settings.tiles.split("x").map(Number);
+  return { cols, rows, overlap: 0.2 };
+}
 // 「自動」のときの長辺。選んだ画像・動画は、縮めると小さなフンの細部が消えて見落とすことがあるので、
 // 元の大きさで送る (4K まで)。カメラは送り続けるので軽くする (以前の既定と同じ 960)
 const AUTO_MAX_SIDE = { file: 3840, camera: 960 };
@@ -144,6 +153,7 @@ function loadSettings() {
   // 以前の既定 960 など、選べる大きさ以外は「自動」にする (自動のカメラは 960 なので、監視は変わらない)。
   // トークン付きの URL で開くと既定もまとめて保存されるので、こうしないと「自動」にならない
   s.maxSide = parseMaxSide(s.maxSide);
+  s.tiles = parseTiles(s.tiles);
   // https://example.com/#token=xxx&camera=garden で開いたら保存して URL から消す。
   // # 以降 (フラグメント) はサーバーに送られないので、アクセスログにトークンが残らない
   const params = new URLSearchParams(location.hash.slice(1));
@@ -182,6 +192,7 @@ settingsDialog.addEventListener("close", async () => {
     interval: Math.max(1, Number(f.interval.value) || DEFAULTS.interval),
     transport: f.transport.value,
     backend: f.backend.value,
+    tiles: parseTiles(f.tiles.value),
     maxSide: parseMaxSide(f.maxSide.value),
     facing: f.facing.value,
     token: f.token.value.trim(),
@@ -214,7 +225,7 @@ function showResult(r, elapsedMs) {
   lastResult = r;
   lastResultAt = performance.now();
   $("metrics").textContent = r.local
-    ? `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms (${r.backend})`
+    ? `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms (${r.backend}${r.tiles > 1 ? `、タイル ${r.tiles}` : ""})`
     : `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms / 往復 ${Math.round(elapsedMs)} ms`;
   if (r.notified.length) {
     const last = $("last");
@@ -384,7 +395,7 @@ async function tick() {
       const det = await getDetector();
       if (!current()) return;
       const at = video.currentTime; // 選んだ動画なら、このコマの再生位置で判定する
-      const r = await det.detect(video, video.videoWidth, video.videoHeight);
+      const r = await det.detect(video, video.videoWidth, video.videoHeight, tileOptions());
       if (!current()) return;
       Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
       if (fileVideo) judgeVideoFrame(r, at);
@@ -630,7 +641,7 @@ $("upload").addEventListener("change", async (ev) => {
       const det = await getDetector();
       if (!current()) return;
       setState("検出中…", "busy");
-      r = await det.detect(still, still.naturalWidth, still.naturalHeight);
+      r = await det.detect(still, still.naturalWidth, still.naturalHeight, tileOptions());
       Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
       elapsedMs = r.inference_ms;
     } else {

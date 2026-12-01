@@ -14,7 +14,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "src"))
 
-from poopcam.detector import Detector, letterbox  # noqa: E402
+from poopcam.detector import Detection, Detector, TiledDetector, letterbox  # noqa: E402
 
 NAMES = ["Home", "Poop"]
 
@@ -60,6 +60,76 @@ def make_cases() -> list[dict]:
     return cases
 
 
+class TileRecorder:
+    """TiledDetector に渡す偽の検出器。渡されたタイルの位置を記録し、置いた物を見つけたことにする。
+
+    画像 (frame) の各画素には、元の画像での位置 (x, y) を入れておく。タイルの左上の画素から、
+    そのタイルの位置が分かる。
+    """
+
+    target_classes = None
+    class_names = NAMES
+    iou_threshold = 0.45
+
+    def __init__(self, objects: list[tuple[str, tuple[int, int, int, int]]],
+                 rng: np.random.Generator) -> None:
+        self.objects = objects
+        self.rng = rng
+        self.windows: list[list[int]] = []
+        self.per_tile: list[list[Detection]] = []
+
+    def detect(self, tile: np.ndarray) -> list[Detection]:
+        ox, oy = int(tile[0, 0, 0]), int(tile[0, 0, 1])
+        tw, th = tile.shape[1], tile.shape[0]
+        self.windows.append([ox, oy, ox + tw, oy + th])
+        found = []
+        for label, (ax1, ay1, ax2, ay2) in self.objects:
+            ix1, iy1 = max(ax1, ox), max(ay1, oy)
+            ix2, iy2 = min(ax2, ox + tw), min(ay2, oy + th)
+            if ix2 - ix1 < 1 or iy2 - iy1 < 1:
+                continue
+            conf = float(np.float32(self.rng.uniform(0.5, 0.99)))
+            found.append(Detection(label, conf, (ix1 - ox, iy1 - oy, ix2 - ox, iy2 - oy)))
+        self.per_tile.append(found)
+        return found
+
+
+def make_tile_cases() -> list[dict]:
+    """タイルの分け方と、タイルごとの結果のまとめ方 (TiledDetector) を JS と比べるための固定データ。
+
+    画像の上に物を置き、その物が入るタイルごとに (タイルの中の座標で) 見つけたことにする。
+    重なったタイルでは同じ物を何度も見つけるので、まとめ方 (NMS) も働く。
+    """
+    rng = np.random.default_rng(11)
+    cases = []
+    # (幅, 高さ, 列, 行, 重なり)。10x6 の 3 列・重なり 0.5 は、ちょうど .5 の丸め (2.5) が起きる
+    for w, h, cols, rows, overlap in [(3840, 2160, 4, 2, 0.2), (3840, 2160, 3, 2, 0.2),
+                                      (2868, 1320, 4, 2, 0.2), (1280, 720, 4, 3, 0.25),
+                                      (1001, 999, 6, 5, 0.5), (10, 6, 3, 2, 0.5),
+                                      (5, 3, 4, 2, 0.2)]:
+        objects = []
+        for _ in range(8):
+            ow, oh = (int(v) for v in rng.integers(max(2, w // 40), max(3, w // 12), 2))
+            x1, y1 = int(rng.integers(0, max(1, w - ow))), int(rng.integers(0, max(1, h - oh)))
+            objects.append((NAMES[int(rng.integers(0, len(NAMES)))],
+                            (x1, y1, min(w, x1 + ow), min(h, y1 + oh))))
+
+        fake = TileRecorder(objects, rng)
+        frame = np.zeros((h, w, 2), dtype=np.int32)
+        frame[..., 0] = np.arange(w)[None, :]
+        frame[..., 1] = np.arange(h)[:, None]
+        res = TiledDetector(fake, cols=cols, rows=rows, overlap=overlap).detect(frame)
+        cases.append({
+            "frame": [w, h], "cols": cols, "rows": rows, "overlap": overlap,
+            "windows": fake.windows,
+            "per_tile": [[{"label": d.label, "confidence": d.confidence, "box": list(d.box)}
+                          for d in ds] for ds in fake.per_tile],
+            "expected": [{"label": d.label, "confidence": d.confidence, "box": list(d.box)}
+                         for d in res],
+        })
+    return cases
+
+
 if __name__ == "__main__":
     dest = HERE / "fixtures" / "parity.json"
     cases = make_cases()
@@ -75,6 +145,9 @@ if __name__ == "__main__":
         c["expected"] = [
             {"label": d.label, "confidence": d.confidence, "box": list(d.box)} for d in res
         ]
-    dest.write_text(json.dumps({"names": NAMES, "cases": cases}), encoding="utf-8")
+    tiles = make_tile_cases()
+    dest.write_text(json.dumps({"names": NAMES, "cases": cases, "tiles": tiles}), encoding="utf-8")
     print(f"{dest} ({dest.stat().st_size // 1024} KB) / 検出数:",
-          [len(c["expected"]) for c in cases])
+          [len(c["expected"]) for c in cases],
+          "/ タイル (まとめる前 → あと):",
+          [f"{sum(map(len, t['per_tile']))}→{len(t['expected'])}" for t in tiles])

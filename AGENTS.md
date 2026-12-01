@@ -11,7 +11,7 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
 - `main.py` — ラズパイモードのメインループ (カメラから一定間隔で pipeline に渡す)
 - `server.py` — スマホモードの FastAPI (`/api/detect`、`/ws/detect`、PWA の配信)。推論は `asyncio.to_thread`
 - `web-camera/` — スマホ用 PWA (ビルドなしの素の HTML / JS)。静的ファイルを変えたら `sw.js` の VERSION を上げる
-- `web-camera/detector.js` — ブラウザ内検出 (ONNX Runtime Web)。後処理は `detector.py` と同じ手順に保ち、
+- `web-camera/detector.js` — ブラウザ内検出 (ONNX Runtime Web)。後処理とタイル分割は `detector.py` と同じ手順に保ち、
   変えたら `python tests/web/make_parity_fixture.py` で固定データを作り直して `node --test tests/web/detector.test.mjs`
 - `scripts/prepare_web.py` — `web-camera/vendor/` (ONNX Runtime Web + モデル、Git 管理外) を作る
 - `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / RTSP (IP カメラ。URL のパスワードは `SecretStr`、ログは `mask_url`) / 画像ファイル / 録画 (`--video`。判定は動画の時刻で数える)
