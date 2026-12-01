@@ -18,14 +18,18 @@
 設定ファイルの書き方は training/video_tiles.example.yaml。
 映像や、そこから作った画像・ラベルは、家の中が写るので公開しない
 (training/dataset/ は Git の管理外)。
+
+長い動画でもメモリを使い切らないよう、コマは溜めずに 1 つずつ処理する (動画を 2 回読む。
+1 回目でフンの周りの参照を作り、2 回目で判定・書き出し・評価をする)。4K のコマは 1 枚約 25MB。
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import random
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -138,28 +142,56 @@ def load_config(path: Path) -> Config:
 # ---------------------------------------------------------------- 動画・画像
 
 
-def sample_frames(path: Path, every_ms: float,
-                  max_frames: int | None = None) -> list[tuple[float, np.ndarray]]:
-    """動画から every_ms おきに 1 コマ取り出す。(秒, 画像) のリスト。
+def iter_frames(path: Path, every_ms: float) -> Iterator[tuple[float, np.ndarray]]:
+    """動画から every_ms おきに 1 コマずつ (秒, 画像) を返す。
 
+    コマを溜めないので、長い動画でも使える。
     fps の記録は当てにならないことがあるので、コマの時刻 (CAP_PROP_POS_MSEC) で数える。
     """
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
         raise FileNotFoundError(f"動画を開けません: {path}")
-    frames: list[tuple[float, np.ndarray]] = []
-    next_ms = 0.0
-    while max_frames is None or len(frames) < max_frames:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        t = cap.get(cv2.CAP_PROP_POS_MSEC)
-        if t >= next_ms:
-            frames.append((t / 1000, frame))
-            next_ms += every_ms
-    cap.release()
-    if not frames:
+    count, next_ms = 0, 0.0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            t = cap.get(cv2.CAP_PROP_POS_MSEC)
+            if t >= next_ms:
+                count += 1
+                yield t / 1000, frame
+                next_ms += every_ms
+    finally:
+        cap.release()
+    if count == 0:
         raise ValueError(f"動画からコマを取り出せません: {path}")
+
+
+def _keep_evenly(items: list, seen: int, stride: int, item: Any,
+                 limit: int | None) -> tuple[list, int]:
+    """上限 limit を超えないように、全体から均等に間引いて item を足す。
+
+    (リスト, 間引きの間隔) を返す。
+    上限を超えたら 1 つおきに捨てて、間隔を 2 倍にする。残るのは、いつも間隔の倍数番目のもの。
+    """
+    if seen % stride == 0:
+        items.append(item)
+        if limit is not None and len(items) > limit:
+            items, stride = items[::2], stride * 2
+    return items, stride
+
+
+def sample_frames(path: Path, every_ms: float,
+                  max_frames: int | None = None) -> list[tuple[float, np.ndarray]]:
+    """動画から every_ms おきに取り出したコマのリスト (中央値の画像など、コマを並べて使うとき用)。
+
+    max_frames を超えるときは、動画の最初だけでなく全体から均等に間引いて、上限以内にする。
+    """
+    frames: list[tuple[float, np.ndarray]] = []
+    stride = 1
+    for seen, item in enumerate(iter_frames(path, every_ms)):
+        frames, stride = _keep_evenly(frames, seen, stride, item, max_frames)
     return frames
 
 
@@ -198,17 +230,48 @@ def patch_gray(img: np.ndarray, box: Box, pad: int) -> np.ndarray:
     return cv2.cvtColor(p, cv2.COLOR_BGR2GRAY).astype(np.float32)
 
 
-def visibility(frames: list[tuple[float, np.ndarray]], obj: Obj, pad: int) -> list[float]:
-    """コマごとの、枠のまわりと「フンが写っている参照」との差 (小さいほど、はっきり見えている)。
+def reference_patches(frames: Iterable[tuple[float, np.ndarray]], objects: Sequence[Obj],
+                      pad: int, max_refs: int = 200) -> dict[str, np.ndarray]:
+    """フンごとの参照 (フンが写っている状態) = ref_from 以降のコマの、枠のまわりの中央値。
 
-    参照は、obj.ref_from 以降のコマの、枠のまわりの中央値。犬が重なったコマ・まだフンがないコマは、
-    差が大きくなる。
+    メモリを抑えるため、コマ全体ではなく枠のまわりだけを、最大 max_refs 枚まで均等に間引いて集める。
     """
-    refs = [patch_gray(f, obj.box, pad) for t, f in frames if t >= obj.ref_from]
-    if not refs:
-        raise ValueError(f"{obj.name}: ref_from ({obj.ref_from}s) 以降にコマがありません")
-    ref = np.median(np.stack(refs), axis=0)
-    return [float(np.abs(patch_gray(f, obj.box, pad) - ref).mean()) for _, f in frames]
+    kept: dict[str, list[np.ndarray]] = {o.name: [] for o in objects}
+    seen = dict.fromkeys(kept, 0)
+    stride = dict.fromkeys(kept, 1)
+    if objects:  # フンのない動画は、読まなくてよい
+        for t, frame in frames:
+            for o in objects:
+                if t < o.ref_from:
+                    continue
+                kept[o.name], stride[o.name] = _keep_evenly(
+                    kept[o.name], seen[o.name], stride[o.name], patch_gray(frame, o.box, pad),
+                    max_refs)
+                seen[o.name] += 1
+    refs = {}
+    for o in objects:
+        if not kept[o.name]:
+            raise ValueError(f"{o.name}: ref_from ({o.ref_from}s) 以降にコマがありません")
+        refs[o.name] = np.median(np.stack(kept[o.name]), axis=0)
+    return refs
+
+
+def frame_diffs(t: float, frame: np.ndarray, objects: Sequence[Obj], refs: dict[str, np.ndarray],
+                pad: int) -> dict[str, float]:
+    """1 コマの、フンごとの参照との差 (小さいほど、はっきり見えている)。
+
+    犬が重なったコマ・まだフンがないコマは、差が大きくなる。ref_from より前のコマは、画像の差に
+    頼らず、必ず「まだない」扱い (inf) にする (濃淡差の小さいフンでは、ないのに差が小さくなるため)。
+    """
+    return {o.name: math.inf if t < o.ref_from
+            else float(np.abs(patch_gray(frame, o.box, pad) - refs[o.name]).mean())
+            for o in objects}
+
+
+def visibility(frames: list[tuple[float, np.ndarray]], obj: Obj, pad: int) -> list[float]:
+    """コマのリストの、コマごとの差 (短い動画・確かめる用)。"""
+    refs = reference_patches(frames, [obj], pad)
+    return [frame_diffs(t, f, [obj], refs, pad)[obj.name] for t, f in frames]
 
 
 # ---------------------------------------------------------------- タイルとラベル
@@ -265,15 +328,16 @@ def build_dataset(cfg: Config, out: Path, seed: int = 0) -> dict[str, dict[str, 
     rng = random.Random(seed)
     counts: dict[str, dict[str, int]] = {}
     for video in cfg.videos:
-        frames = sample_frames(video.path, video.every_ms)
-        diffs = {o.name: visibility(frames, o, cfg.pad) for o in video.objects}
+        # 1 回目: 参照を作る。2 回目: コマを 1 つずつ判定して書き出す (コマを溜めない)
+        refs = reference_patches(iter_frames(video.path, video.every_ms), video.objects, cfg.pad)
         img_dir, lbl_dir = out / video.split / "images", out / video.split / "labels"
         img_dir.mkdir(parents=True, exist_ok=True)
         lbl_dir.mkdir(parents=True, exist_ok=True)
         c = counts.setdefault(video.name, {"pos": 0, "neg": 0, "skip": 0})
-        for k, (_, frame) in enumerate(frames):
+        for k, (t, frame) in enumerate(iter_frames(video.path, video.every_ms)):
             h, w = frame.shape[:2]
-            visible = {n: d[k] <= cfg.visible_diff for n, d in diffs.items()}
+            diffs = frame_diffs(t, frame, video.objects, refs, cfg.pad)
+            visible = {n: d <= cfg.visible_diff for n, d in diffs.items()}
             for cols, rows in cfg.layouts:
                 for wi, win in enumerate(tile_windows(w, h, cols, rows, cfg.overlap)):
                     labels = window_labels(video, visible, win, cfg)
@@ -302,36 +366,57 @@ def build_dataset(cfg: Config, out: Path, seed: int = 0) -> dict[str, dict[str, 
 
 @dataclass
 class Score:
-    frames: int = 0
-    visible: int = 0
-    hits: dict[float, int] | None = None  # しきい値ごとの、フンを見つけたコマの数
-    false_alarms: dict[float, int] | None = None  # しきい値ごとの、フンのない場所の検出の数
+    frames: int
+    visible: int  # フンが見えているコマの数
+    hits: dict[float, int]  # しきい値ごとの、フンを見つけたコマの数
+    false_alarms: dict[float, int]  # しきい値ごとの、フンのない場所の検出の数
 
 
-def score_video(video: Video, frames: list[tuple[float, np.ndarray]], diffs: dict[str, list[float]],
-                detector: Any, cfg: Config, thresholds: Sequence[float] = (0.25, 0.5),
-                min_iou: float = 0.3) -> Score:
-    """見逃しと誤検出を数える。
+def score_videos(video: Video, frames: Iterable[tuple[float, np.ndarray]],
+                 refs: dict[str, np.ndarray], detectors: dict[str, Any], cfg: Config,
+                 thresholds: Sequence[float] = (0.25, 0.5),
+                 min_iou: float = 0.3) -> dict[str, Score]:
+    """いくつもの検出器の見逃しと誤検出を、動画を 1 回読むだけで数える (コマを溜めない)。
 
     見つけた: フンが見えているコマで、フンの枠と IoU が min_iou 以上の検出がある。
     誤検出: どのフンの枠とも重ならず (IoU 0.1 未満)、ignore の場所でもない検出。
     """
-    hits = dict.fromkeys(thresholds, 0)
-    fps = dict.fromkeys(thresholds, 0)
-    n_visible = 0
-    for k, (_, frame) in enumerate(frames):
-        dets = detector.detect(frame)
-        truth = [o.box for o in video.objects if diffs[o.name][k] <= cfg.visible_diff]
-        n_visible += bool(truth)
-        for th in thresholds:
-            kept = [d for d in dets if d.confidence >= th]
-            if truth and any(iou(d.box, g) >= min_iou for d in kept for g in truth):
-                hits[th] += 1
-            fps[th] += sum(
-                1 for d in kept
-                if all(iou(d.box, o.box) < 0.1 for o in video.objects)
-                and all(iou(d.box, z) == 0 for z in video.ignore))
-    return Score(len(frames), n_visible, hits, fps)
+    scores = {name: Score(0, 0, dict.fromkeys(thresholds, 0), dict.fromkeys(thresholds, 0))
+              for name in detectors}
+    for t, frame in frames:
+        diffs = frame_diffs(t, frame, video.objects, refs, cfg.pad)
+        truth = [o.box for o in video.objects if diffs[o.name] <= cfg.visible_diff]
+        for name, detector in detectors.items():
+            s = scores[name]
+            dets = detector.detect(frame)
+            s.frames += 1
+            s.visible += bool(truth)
+            for th in thresholds:
+                kept = [d for d in dets if d.confidence >= th]
+                if truth and any(iou(d.box, g) >= min_iou for d in kept for g in truth):
+                    s.hits[th] += 1
+                s.false_alarms[th] += sum(
+                    1 for d in kept
+                    if all(iou(d.box, o.box) < 0.1 for o in video.objects)
+                    and all(iou(d.box, z) == 0 for z in video.ignore))
+    return scores
+
+
+def score_video(video: Video, frames: Iterable[tuple[float, np.ndarray]],
+                refs: dict[str, np.ndarray], detector: Any, cfg: Config,
+                thresholds: Sequence[float] = (0.25, 0.5), min_iou: float = 0.3) -> Score:
+    """検出器 1 つの見逃しと誤検出を数える (score_videos の 1 つ版)。"""
+    return score_videos(video, frames, refs, {"": detector}, cfg, thresholds, min_iou)[""]
+
+
+def model_input_size(session: Any, default: int = 640) -> int:
+    """ONNX の入力の大きさ (正方形の一辺)。決まっていない (動的な) ときは default。
+
+    export_onnx.py --imgsz 320 で書き出したモデルは、320x320 しか受け付けない。
+    """
+    shape = session.get_inputs()[0].shape
+    side = shape[2] if len(shape) == 4 else None
+    return side if isinstance(side, int) and side > 0 else default
 
 
 # ---------------------------------------------------------------- コマンド
@@ -370,23 +455,30 @@ def cmd_check(args: argparse.Namespace) -> None:
     cfg = load_config(args.config)
     args.out.mkdir(parents=True, exist_ok=True)
     for video in cfg.videos:
-        frames = sample_frames(video.path, video.every_ms)
-        for obj in video.objects:
-            diffs = visibility(frames, obj, cfg.pad)
-            seen = sum(d <= cfg.visible_diff for d in diffs)
-            print(f"{video.name} {obj.name}: 見えている {seen}/{len(diffs)} コマ "
-                  f"(差 最小 {min(diffs):.1f} / 中央 {float(np.median(diffs)):.1f} / "
-                  f"最大 {max(diffs):.1f})")
-            tiles = []
-            for (t, frame), d in zip(frames, diffs, strict=True):
+        refs = reference_patches(iter_frames(video.path, video.every_ms), video.objects, cfg.pad)
+        diffs: dict[str, list[float]] = {o.name: [] for o in video.objects}
+        # 一覧画像は、長い動画でも大きくなりすぎないよう、最大 args.max_crops 枚に均等に間引く
+        crops: dict[str, list[np.ndarray]] = {o.name: [] for o in video.objects}
+        stride = dict.fromkeys(crops, 1)
+        for k, (t, frame) in enumerate(iter_frames(video.path, video.every_ms)):
+            for obj in video.objects:
+                d = frame_diffs(t, frame, [obj], refs, cfg.pad)[obj.name]
+                diffs[obj.name].append(d)
                 x1, y1, x2, y2 = obj.box
-                around = frame[max(0, y1 - 60):y2 + 60, max(0, x1 - 60):x2 + 60]
-                crop = cv2.resize(around, (160, 160))
+                crop = cv2.resize(frame[max(0, y1 - 60):y2 + 60, max(0, x1 - 60):x2 + 60],
+                                  (160, 160))
                 color = (0, 200, 0) if d <= cfg.visible_diff else (0, 0, 255)
                 cv2.rectangle(crop, (0, 0), (159, 159), color, 4)
                 cv2.putText(crop, f"{t:.0f}s {d:.0f}", (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                             color, 2)
-                tiles.append(crop)
+                crops[obj.name], stride[obj.name] = _keep_evenly(
+                    crops[obj.name], k, stride[obj.name], crop, args.max_crops)
+        for obj in video.objects:
+            ds = diffs[obj.name]
+            seen = sum(d <= cfg.visible_diff for d in ds)
+            print(f"{video.name} {obj.name}: 見えている {seen}/{len(ds)} コマ "
+                  f"(差 最小 {min(ds):.1f} / 中央 {float(np.median(ds)):.1f} / 最大 {max(ds):.1f})")
+            tiles = crops[obj.name]
             while len(tiles) % 12:
                 tiles.append(np.zeros((160, 160, 3), np.uint8))
             sheet = np.vstack([np.hstack(tiles[i:i + 12]) for i in range(0, len(tiles), 12)])
@@ -406,23 +498,29 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     layouts = [tuple(int(x) for x in s.split("x")) for s in args.layouts]
     models = dict(m.split("=", 1) for m in args.models)
     ths = (0.25, 0.5)
+    detectors: dict[str, Any] = {}
+    for mname, mpath in models.items():
+        base = Detector.from_model_path(
+            Path(mpath), confidence_threshold=min(ths), iou_threshold=0.45,
+            target_classes=[cfg.names[cfg.class_id]])
+        base.input_size = model_input_size(base.session)  # 320 で書き出したモデルなど
+        for cols, rows in layouts:
+            detectors[f"{mname}\t{cols}x{rows}"] = (
+                base if (cols, rows) == (1, 1)
+                else TiledDetector(base, cols=cols, rows=rows, overlap=cfg.overlap))
     for video in cfg.videos:
-        frames = sample_frames(video.path, args.every_ms or video.every_ms)
-        diffs = {o.name: visibility(frames, o, cfg.pad) for o in video.objects}
-        print(f"\n### {video.name} ({video.split}) {len(frames)} コマ")
+        every_ms = args.every_ms or video.every_ms
+        refs = reference_patches(iter_frames(video.path, every_ms), video.objects, cfg.pad)
+        scores = score_videos(video, iter_frames(video.path, every_ms), refs, detectors, cfg, ths)
+        n = next(iter(scores.values())).frames if scores else 0
+        print(f"\n### {video.name} ({video.split}) {n} コマ")
         print(f"  {'モデル':<10} {'切り出し':<8} " + " ".join(
             f"{'見つけた≥' + str(t):>14} {'誤検出≥' + str(t):>10}" for t in ths))
-        for mname, mpath in models.items():
-            base = Detector.from_model_path(
-                Path(mpath), confidence_threshold=min(ths), iou_threshold=0.45,
-                target_classes=[cfg.names[cfg.class_id]])
-            for cols, rows in layouts:
-                det = base if (cols, rows) == (1, 1) else TiledDetector(base, cols=cols, rows=rows,
-                                                                       overlap=cfg.overlap)
-                s = score_video(video, frames, diffs, det, cfg, ths)
-                cells = " ".join(
-                    f"{s.hits[t]:>8}/{s.visible:<5} {s.false_alarms[t]:>10}" for t in ths)
-                print(f"  {mname:<10} {cols}x{rows:<6} {cells}")
+        for key, s in scores.items():
+            mname, layout = key.split("\t")
+            cells = " ".join(
+                f"{s.hits[t]:>8}/{s.visible:<5} {s.false_alarms[t]:>10}" for t in ths)
+            print(f"  {mname:<10} {layout:<8} {cells}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -434,12 +532,15 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("video", type=Path)
     c.add_argument("--out", type=Path, required=True)
     c.add_argument("--every-ms", type=float, default=2000)
-    c.add_argument("--max-frames", type=int, default=120, help="メモリを抑えるための上限")
+    c.add_argument("--max-frames", type=int, default=40,
+                   help="中央値に使うコマの上限 (動画全体から均等に選ぶ)。4K は 1 コマ約 25MB")
     c.set_defaults(func=cmd_candidates)
 
     k = sub.add_parser("check", help="フンが見えているかの判定を、画像で確かめる")
     k.add_argument("config", type=Path)
     k.add_argument("--out", type=Path, required=True)
+    k.add_argument("--max-crops", type=int, default=240,
+                   help="一覧画像に並べるコマの上限 (動画全体から均等に選ぶ)")
     k.set_defaults(func=cmd_check)
 
     b = sub.add_parser("build", help="タイルの画像とラベルを書き出す")

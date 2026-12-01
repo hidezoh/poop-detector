@@ -139,15 +139,72 @@ def test_visibility_flags_the_frames_where_the_dog_covers_the_poop(tmp_path):
     assert visible == [True, True, True, False, False, True, True, True]  # 1.5 秒と 2.0 秒が隠れる
 
 
-def test_visibility_with_ref_from_treats_earlier_frames_as_not_there(tmp_path):
-    # 犬のいない動画で、2 秒より前は「まだない」扱いにすると、前半は見えていない判定になる。
-    # 参照が 2 秒以降のコマから作られ、前半は同じ画像なので差が小さい。
-    # ここでは参照の作り方だけ確かめる
+def test_frames_before_ref_from_are_never_visible(tmp_path):
+    # 犬のいない動画で、2 秒より前を「まだない」扱いにすると、
+    # 画像の差に関係なく、見えていない判定になる
     frames = vt.sample_frames(make_video(tmp_path / "v.mp4", occluded=()), 500)
     diffs = vt.visibility(frames, vt.Obj("A", POOP, ref_from=2.0), pad=12)
-    assert all(d <= 10 for d in diffs)
+    assert [d <= 10 for d in diffs] == [False] * 4 + [True] * 4
     with pytest.raises(ValueError, match="ref_from"):
         vt.visibility(frames, vt.Obj("A", POOP, ref_from=99), pad=12)
+
+
+def test_a_faint_object_is_not_labelled_before_it_appears():
+    # 濃淡差の小さな小さいフンは、現れる前も参照との差が小さく (約 4)、見えていると判定されていた
+    # (Codex の指摘)。ref_from より前は、画像の差に頼らずに「まだない」とする
+    frames = []
+    for i in range(8):
+        f = np.full((120, 160, 3), 200, np.uint8)
+        if i >= 4:                                       # 2 秒目から現れる
+            f[50:60, 70:80] = 150                        # 10x10、濃淡差 50
+        frames.append((i * 0.5, f))
+    diffs = vt.visibility(frames, vt.Obj("A", (70, 50, 80, 60), ref_from=2.0), pad=12)
+    assert [d <= 10 for d in diffs] == [False] * 4 + [True] * 4
+
+
+def test_sample_frames_keeps_at_most_max_frames_spread_over_the_whole_video(tmp_path):
+    # 中央値の画像のために、4K のコマ (約 25MB) を溜めすぎない。最初だけでなく全体から選ぶ
+    video = make_video(tmp_path / "v.mp4")              # 4 秒
+    frames = vt.sample_frames(video, 100, max_frames=5)
+    assert 3 <= len(frames) <= 5
+    assert frames[0][0] == 0.0 and frames[-1][0] >= 2.4
+    times = [t for t, _ in frames]
+    gaps = {round(b - a, 1) for a, b in zip(times, times[1:], strict=False)}
+    assert len(gaps) == 1                                # 均等な間隔
+
+
+def test_iter_frames_does_not_keep_frames(tmp_path):
+    frames = vt.iter_frames(make_video(tmp_path / "v.mp4"), 500)
+    assert not isinstance(frames, list)
+    assert sum(1 for _ in frames) == 8
+
+
+def test_reference_keeps_only_a_bounded_number_of_patches(tmp_path):
+    video = make_video(tmp_path / "v.mp4", occluded=())
+    refs = vt.reference_patches(vt.iter_frames(video, 100), [vt.Obj("A", POOP)], pad=12,
+                                max_refs=4)
+    assert refs["A"].shape == (POOP[3] - POOP[1] + 24, POOP[2] - POOP[0] + 24)
+    assert refs["A"][12 + 15, 12 + 20] < 60              # 中心は暗いフン
+    assert refs["A"][0, 0] > 180                         # まわりの余白は明るい床
+
+
+def test_a_video_without_poop_is_read_only_once(tmp_path, monkeypatch):
+    # フンのない (誤検出を数える) 長い動画は、参照を作るために読み直さない
+    video = make_video(tmp_path / "v.mp4")
+    data = config_dict(video)
+    data["videos"]["v1"]["objects"] = []
+    yielded = []
+    real = vt.iter_frames
+
+    def counting(*args):
+        for item in real(*args):
+            yielded.append(item[0])
+            yield item
+
+    monkeypatch.setattr(vt, "iter_frames", counting)
+    counts = vt.build_dataset(vt.parse_config(data, tmp_path), tmp_path / "out")["v1"]
+    assert counts["pos"] == 0 and counts["neg"] == 32
+    assert len(yielded) == 8                             # 8 コマを 1 回だけ読んだ
 
 
 def test_sample_frames_errors(tmp_path):
@@ -225,13 +282,16 @@ class StubDetector:
         return out
 
 
+def references(video: vt.Video, cfg: vt.Config) -> dict:
+    return vt.reference_patches(vt.iter_frames(video.path, 500), video.objects, cfg.pad)
+
+
 def test_score_video_counts_hits_and_false_alarms(tmp_path):
     video_path = make_video(tmp_path / "v.mp4")
     cfg = vt.parse_config(config_dict(video_path), tmp_path)
     video = cfg.videos[0]
-    frames = vt.sample_frames(video.path, 500)
-    diffs = {"A": vt.visibility(frames, video.objects[0], cfg.pad)}
-    score = vt.score_video(video, frames, diffs, StubDetector(0.9), cfg, (0.25, 0.5, 0.95))
+    score = vt.score_video(video, vt.iter_frames(video.path, 500), references(video, cfg),
+                           StubDetector(0.9), cfg, (0.25, 0.5, 0.95))
     assert score.frames == 8 and score.visible == 6
     # 見えているコマだけが数に入る。確信度 0.95 には届かない
     assert score.hits == {0.25: 6, 0.5: 6, 0.95: 0}
@@ -244,11 +304,36 @@ def test_score_video_does_not_count_detections_in_ignore_zones(tmp_path):
     data["videos"]["v1"]["ignore"] = [[500, 250, 560, 300]]
     cfg = vt.parse_config(data, tmp_path)
     video = cfg.videos[0]
-    frames = vt.sample_frames(video.path, 500)
-    diffs = {"A": vt.visibility(frames, video.objects[0], cfg.pad)}
-    score = vt.score_video(video, frames, diffs, StubDetector(ignore_box=(505, 255, 555, 295)),
-                           cfg, (0.5,))
+    score = vt.score_video(video, vt.iter_frames(video.path, 500), references(video, cfg),
+                           StubDetector(ignore_box=(505, 255, 555, 295)), cfg, (0.5,))
     assert score.false_alarms[0.5] == 8                  # ignore の場所の検出は、数に入らない
+
+
+def test_score_videos_scores_several_detectors_in_one_pass(tmp_path):
+    video_path = make_video(tmp_path / "v.mp4")
+    cfg = vt.parse_config(config_dict(video_path), tmp_path)
+    video = cfg.videos[0]
+    scores = vt.score_videos(video, vt.iter_frames(video.path, 500), references(video, cfg),
+                             {"strong": StubDetector(0.9), "weak": StubDetector(0.3)}, cfg, (0.5,))
+    assert scores["strong"].hits[0.5] == 6 and scores["weak"].hits[0.5] == 0
+
+
+class FakeSession:
+    def __init__(self, shape):
+        self.shape = shape
+
+    def get_inputs(self):
+        from types import SimpleNamespace
+        return [SimpleNamespace(shape=self.shape)]
+
+
+@pytest.mark.parametrize("shape,expected", [
+    ([1, 3, 320, 320], 320),                             # --imgsz 320 で書き出したモデル
+    ([1, 3, 640, 640], 640),
+    (["batch", 3, "height", "width"], 640),              # 動的なモデルは、既定の大きさ
+])
+def test_model_input_size(shape, expected):
+    assert vt.model_input_size(FakeSession(shape)) == expected
 
 
 # ---------------------------------------------------------------- 候補の探索・コマンド
