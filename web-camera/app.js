@@ -18,8 +18,17 @@ const settingsForm = $("settingsForm");
 
 const STORAGE_KEY = "poop-camera-settings";
 const DEFAULTS = {
-  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", maxSide: 960, facing: "environment", token: "",
+  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", maxSide: "auto", facing: "environment", token: "",
 };
+// 「送信画像の長辺」で選べる大きさ (ほかは「自動」)
+const MAX_SIDES = [640, 1280, 1920, 3840];
+// 「自動」のときの長辺。選んだ画像・動画は、縮めると小さなフンの細部が消えて見落とすことがあるので、
+// 元の大きさで送る (4K まで)。カメラは送り続けるので軽くする (以前の既定と同じ 960)
+const AUTO_MAX_SIDE = { file: 3840, camera: 960 };
+// 送る画像の大きさの上限。サーバーが受け取る上限 (MAX_UPLOAD_BYTES、既定 5MB) より少し小さくし、
+// 超えたら縮めて作り直す
+const UPLOAD_LIMIT_BYTES = 4 * 1024 * 1024;
+const MIN_SIDE = 640;
 const MODEL_URL = "vendor/model.onnx";
 const NAMES_URL = "vendor/model.json";
 
@@ -38,7 +47,13 @@ let lastResult = null;
 let lastResultAt = 0;
 const captureCanvas = document.createElement("canvas");
 const still = $("still");
-let showingStill = false; // 「画像を選んで検出」の画像を表示中
+let showingStill = false; // 「画像・動画を選んで検出」の画像を表示中
+// 「画像・動画を選んで検出」の動画を流している (カメラの代わり)。通知は送らず、
+// 「何回続けて見つけたら通知になるか」は videoGate で、動画の再生位置を時計にして数える
+let fileVideo = false;
+let fileVideoUrl = null;
+let videoGate = null;
+let videoStats = null;
 let serverless = false;   // 検出サーバーがない (静的ホスティングなど) → ブラウザ内で検出する
 let detectorPromise = null;
 let audioCtx = null;
@@ -122,6 +137,9 @@ function loadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); } catch { /* 初回・プライベートモード */ }
   const s = { ...DEFAULTS, ...saved };
+  // 以前の既定 960 など、選べる大きさ以外は「自動」にする (自動のカメラは 960 なので、監視は変わらない)。
+  // トークン付きの URL で開くと既定もまとめて保存されるので、こうしないと「自動」にならない
+  s.maxSide = parseMaxSide(s.maxSide);
   // https://example.com/#token=xxx&camera=garden で開いたら保存して URL から消す。
   // # 以降 (フラグメント) はサーバーに送られないので、アクセスログにトークンが残らない
   const params = new URLSearchParams(location.hash.slice(1));
@@ -136,6 +154,12 @@ function loadSettings() {
 
 function saveSettings(s) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); } catch { /* 保存できなくても動かす */ }
+}
+
+/** 「送信画像の長辺」の値 (数か文字列) を、選べる大きさの数か "auto" にする。 */
+function parseMaxSide(v) {
+  const n = Number(v);
+  return MAX_SIDES.includes(n) ? n : "auto";
 }
 
 $("settingsBtn").addEventListener("click", () => {
@@ -154,12 +178,21 @@ settingsDialog.addEventListener("close", async () => {
     interval: Math.max(1, Number(f.interval.value) || DEFAULTS.interval),
     transport: f.transport.value,
     backend: f.backend.value,
-    maxSide: Number(f.maxSide.value),
+    maxSide: parseMaxSide(f.maxSide.value),
     facing: f.facing.value,
     token: f.token.value.trim(),
   };
   saveSettings(settings);
-  const wasRunning = running || starting;
+  // 選んだ動画を流している間は止めない (送信間隔・画像の大きさは、次のコマから新しい設定を使う)。
+  // 止めて start() し直すと、動画ではなくカメラが起動してしまう
+  const wasRunning = (running || starting) && !fileVideo;
+  // 動画を流したまま、送信方法をサーバーへ変えたときは、サーバーがあるかを確かめ直す。
+  // 「このブラウザの中で検出」で始めたときは確かめていないので、サーバーがない (静的ホスティング) のに
+  // 送り続けてしまう。ないと分かれば、ブラウザの中での検出を続ける
+  if (fileVideo && (running || starting) && settings.transport !== "browser"
+      && settings.transport !== previous.transport) {
+    await probeServer();
+  }
   if (wasRunning) await stop();
   // 実行環境を変えたときだけ作り直す (送信間隔などを変えただけなら、モデルを読み直さない)
   if (settings.backend !== previous.backend) await releaseDetector();
@@ -181,7 +214,9 @@ function showResult(r, elapsedMs) {
     : `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms / 往復 ${Math.round(elapsedMs)} ms`;
   if (r.notified.length) {
     const last = $("last");
-    last.textContent = `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.join(", ")}`;
+    last.textContent = fileVideo
+      ? `🔔 動画の ${formatTime(r.videoTime)} で、通知の条件を満たしました (確認用なので送っていません): ${r.notified.join(", ")}`
+      : `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.join(", ")}`;
     last.className = "alert";
     navigator.vibrate?.([200, 100, 200]);
     if (r.local) beep();
@@ -243,12 +278,25 @@ function mediaSize() {
 
 // ---------- キャプチャと送信 ----------
 
-function captureJpeg(source = video, sw = video.videoWidth, sh = video.videoHeight) {
-  const ratio = Math.min(1, settings.maxSide / Math.max(sw, sh));
-  captureCanvas.width = Math.round(sw * ratio);
-  captureCanvas.height = Math.round(sh * ratio);
-  captureCanvas.getContext("2d").drawImage(source, 0, 0, captureCanvas.width, captureCanvas.height);
-  return new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.85));
+/**
+ * 映像・画像を JPEG にする。長辺は「送信画像の長辺」まで縮める (大きくはしない)。「自動」なら、
+ * 選んだ画像 (still) と選んだ動画は元の大きさ、カメラは軽い大きさにする。
+ * サーバーが受け取れない大きさになったら、縮めて作り直す。
+ */
+async function captureJpeg(source = video, sw = video.videoWidth, sh = video.videoHeight) {
+  const fromFile = source === still || fileVideo;
+  const limit = settings.maxSide === "auto" ? AUTO_MAX_SIDE[fromFile ? "file" : "camera"] : settings.maxSide;
+  const longSide = Math.max(sw, sh);
+  let side = Math.min(limit, longSide);
+  for (;;) {
+    const ratio = side / longSide;
+    captureCanvas.width = Math.round(sw * ratio);
+    captureCanvas.height = Math.round(sh * ratio);
+    captureCanvas.getContext("2d").drawImage(source, 0, 0, captureCanvas.width, captureCanvas.height);
+    const blob = await new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!blob || blob.size <= UPLOAD_LIMIT_BYTES || side <= MIN_SIDE) return blob;
+    side = Math.max(MIN_SIDE, Math.round(side * 0.75));
+  }
 }
 
 /** 画像を送って検出結果を返す。表示は呼び出し側が、その監視・画像の検出が続いているか確かめてから行う。 */
@@ -314,6 +362,12 @@ function connectWs() {
 
 async function tick() {
   if (!running) return;
+  if (fileVideo && video.ended) {
+    // 送ったコマの結果を待ってから、まとめを出す (待たずに終えると、最後のコマが数えられない)
+    if (inFlight) timer = setTimeout(tick, 200);
+    else finishFileVideo();
+    return;
+  }
   timer = setTimeout(tick, settings.interval * 1000);
   if (inFlight || !video.videoWidth) return;
   // 推論や送信を待つ間に停止 (と再開) したら、その結果は捨てる。表示・音・通知の判定を変えず、
@@ -325,12 +379,31 @@ async function tick() {
     try {
       const det = await getDetector();
       if (!current()) return;
+      const at = video.currentTime; // 選んだ動画なら、このコマの再生位置で判定する
       const r = await det.detect(video, video.videoWidth, video.videoHeight);
       if (!current()) return;
       Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
-      r.notified = gate.update(r.detections.map((d) => d.label));
-      setState(`監視中 (このブラウザの中 / ${r.backend})`, "ok");
+      if (fileVideo) judgeVideoFrame(r, at);
+      else r.notified = gate.update(r.detections.map((d) => d.label));
+      setState(fileVideo ? fileVideoState() : `監視中 (このブラウザの中 / ${r.backend})`, "ok");
       showResult(r, r.inference_ms);
+    } catch (e) {
+      if (current()) setState(`エラー: ${e.message}`, "error");
+    } finally {
+      if (id === startId) inFlight = false;
+    }
+    return;
+  }
+  if (fileVideo) {
+    // 選んだ動画は、通知を送らずに (notify=false)、HTTP で 1 コマずつサーバーで確かめる
+    inFlight = true;
+    try {
+      const at = video.currentTime; // 結果が返るころには先へ進んでいるので、撮った時点の再生位置を覚えておく
+      const { result, elapsedMs } = await sendHttp(await captureJpeg(), { notify: false });
+      if (!current()) return;
+      judgeVideoFrame(result, at);
+      setState(fileVideoState(), "ok");
+      showResult(result, elapsedMs);
     } catch (e) {
       if (current()) setState(`エラー: ${e.message}`, "error");
     } finally {
@@ -396,17 +469,138 @@ function hideStill() {
   still.removeAttribute("src");
 }
 
-// ---------- デモ: 画像を選んで検出 (通知は送らない) ----------
+// ---------- 確認用: 動画を選んで検出 (カメラの代わりに流す。通知は送らない) ----------
+
+const formatTime = (sec) => {
+  const s = Math.max(0, Math.floor(sec || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+const isVideoFile = (file) =>
+  file.type.startsWith("video/") || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
+
+function clearFileVideo() {
+  if (!fileVideoUrl) return;
+  video.removeAttribute("src");
+  video.load(); // 読み込んでいた動画を手放す
+  URL.revokeObjectURL(fileVideoUrl);
+  fileVideoUrl = null;
+  fileVideo = false;
+}
+
+/**
+ * 選んだ動画の 1 コマの結果を、そのコマを撮った時点の再生位置 at (秒) で判定して数える。
+ * 結果が返るのは、送信や推論の時間の分だけあとなので、今の再生位置は使わない。
+ */
+function judgeVideoFrame(r, at) {
+  r.videoTime = at;
+  r.notified = videoGate.update(r.detections.map((d) => d.label), at);
+  videoStats.frames += 1;
+  if (r.detections.length) videoStats.detected += 1;
+  if (r.notified.length) {
+    videoStats.notified += 1;
+    videoStats.firstNotifiedAt ??= at;
+  }
+}
+
+function fileVideoState() {
+  const s = videoStats;
+  return `動画を検出中 ${formatTime(video.currentTime)} / ${formatTime(video.duration)} ` +
+    `(送ったコマ ${s.frames}・検出あり ${s.detected})`;
+}
+
+/** 動画の終わり。最後のコマは表示したまま、結果をまとめて出す。 */
+function finishFileVideo() {
+  running = false;
+  clearTimeout(timer);
+  inFlight = false;
+  stage.classList.remove("running");
+  toggleBtn.textContent = "監視を開始";
+  const s = videoStats;
+  const first = s.firstNotifiedAt === null ? "" : ` (最初は ${formatTime(s.firstNotifiedAt)})`;
+  setState(`動画の終わり: 送ったコマ ${s.frames}、検出あり ${s.detected}、` +
+    `通知の条件を満たした ${s.notified} 回${first}`, s.detected ? "ok" : "idle");
+}
+
+async function startFileVideo(file) {
+  if (running || starting) await stop();
+  const id = ++startId; // 待つ間に別の操作をしたら、この続きはやめる
+  const current = () => id === startId;
+  hideStill();
+  clearFileVideo();
+  fileVideoUrl = URL.createObjectURL(file);
+  fileVideo = true;
+  video.srcObject = null;
+  video.src = fileVideoUrl;
+  video.loop = false;
+  starting = true;
+  toggleBtn.textContent = "起動を中止";
+  setState("動画を読み込み中…", "busy");
+  const fail = (text) => {
+    starting = false;
+    toggleBtn.textContent = "監視を開始";
+    clearFileVideo();
+    setState(text, "error");
+  };
+  const cantPlay = (e) => `動画を再生できません: ${e.name} (この端末で再生できる形式か確かめてください)`;
+  try {
+    // 再生できる形式かを確かめて、検出の準備ができるまで止めておく (iOS は再生するまで読み込まない)
+    await video.play();
+    video.pause();
+  } catch (e) {
+    if (current()) fail(cantPlay(e));
+    return;
+  }
+  if (!current()) return;
+  audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+  audioCtx.resume?.();
+  // 検出の準備 (サーバーの確認、ブラウザ内ならモデルの読み込み) が済んでから、頭から再生する。
+  // 準備の間も再生していると、その間のコマを検出しないまま進む (短い動画では最後まで)
+  setState("検出の準備中…", "busy");
+  try {
+    if (settings.transport !== "browser") await probeServer();
+    if (!current()) return;
+    if (useBrowser()) await getDetector();
+  } catch (e) {
+    if (current()) fail(`エラー: ${e.message}`);
+    return;
+  }
+  if (!current()) return;
+  // サーバーの既定 (MIN_CONSECUTIVE_HITS=3、COOLDOWN_SEC=600) と同じ数え方を、動画の再生位置で行う
+  // (時刻は、コマごとに judgeVideoFrame が、撮った時点の再生位置を渡す)
+  videoGate = new Gate({ minHits: 3, cooldownSec: 600 });
+  videoStats = { frames: 0, detected: 0, notified: 0, firstNotifiedAt: null };
+  lastResult = null;
+  $("last").textContent = "";
+  video.currentTime = 0;
+  try {
+    await video.play();
+  } catch (e) {
+    if (current()) fail(cantPlay(e));
+    return;
+  }
+  if (!current()) return;
+  starting = false;
+  running = true;
+  stage.classList.add("running");
+  toggleBtn.textContent = "監視を停止";
+  setState("動画を検出中…", "busy");
+  tick();
+}
+
+// ---------- 確認用: 画像・動画を選んで検出 (通知は送らない) ----------
 
 $("upload").addEventListener("change", async (ev) => {
   const file = ev.target.files?.[0];
   ev.target.value = ""; // 同じ画像をもう一度選べるように
   if (!file) return;
+  if (isVideoFile(file)) { await startFileVideo(file); return; }
   if (running || starting) await stop();
   // この画像の検出の番号。待つ間に監視を始めたり別の画像を選んだりしたら、この結果は表示しない
   const id = ++startId;
   const current = () => id === startId;
   hideStill();
+  clearFileVideo(); // 終わった動画の最後のコマが、画像の後ろに残らないように
   still.src = URL.createObjectURL(file);
   try {
     await still.decode();
@@ -455,6 +649,7 @@ async function start() {
   const id = ++startId;
   const cancelled = () => id !== startId; // 起動の途中で stop() が呼ばれた
   hideStill();
+  clearFileVideo(); // 選んだ動画の最後のコマが残っていれば片付ける
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     setState("カメラを使うには HTTPS で開いてください", "error");
     return;
@@ -523,6 +718,7 @@ async function stop() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   video.srcObject = null;
+  clearFileVideo();
   // 解放は待たない (待つ間に次の start() が割り込んで、停止の表示と食い違わないように)
   wakeLock?.release().catch(() => {});
   wakeLock = null;

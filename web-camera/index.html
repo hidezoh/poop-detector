@@ -35,9 +35,9 @@
       <button id="toggle" type="button" class="primary">監視を開始</button>
       <button id="settingsBtn" type="button">設定</button>
     </div>
-    <!-- デモ用: カメラの代わりに写真を選んで検出 (通知は送らない) -->
-    <label class="button" id="uploadLabel">画像を選んで検出
-      <input id="upload" type="file" accept="image/*" hidden>
+    <!-- 確認用: カメラの代わりに、写真や録画を選んで検出 (通知は送らない) -->
+    <label class="button" id="uploadLabel">画像・動画を選んで検出
+      <input id="upload" type="file" accept="image/*,video/*" hidden>
     </label>
 
     <!-- AGPL-3.0 第 13 条: ネットワーク経由の利用者にソースコードの入手先を示す。
@@ -75,9 +75,11 @@
         </label>
         <label>送信画像の長辺 (px)
           <select name="maxSide">
+            <option value="auto">自動 (選んだ画像・動画は元の大きさ、カメラは 960)</option>
             <option value="640">640 (軽い)</option>
-            <option value="960">960</option>
             <option value="1280">1280 (小さいフンも見やすい)</option>
+            <option value="1920">1920</option>
+            <option value="3840">3840 (4K。重い)</option>
           </select>
         </label>
         <label>カメラ
