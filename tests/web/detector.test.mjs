@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  BrowserDetector, Gate, letterboxInfo, nms, postprocess, rgbaToTensor,
+  BrowserDetector, Gate, letterboxInfo, mergeTiles, nms, postprocess, pyRound, rgbaToTensor, tileWindows,
 } from "../../web-camera/detector.js";
 
 const parity = JSON.parse(readFileSync(new URL("./fixtures/parity.json", import.meta.url)));
@@ -46,6 +46,30 @@ for (const [n, c] of parity.cases.entries()) {
     }
   });
 }
+
+test("pyRound: ちょうど .5 は偶数へ丸める (Python の round と同じ)", () => {
+  assert.deepEqual([0.5, 1.5, 2.5, 3.5, 2.4, 2.6, -2.5].map(pyRound), [0, 2, 2, 4, 2, 3, -2]);
+});
+
+for (const c of parity.tiles) {
+  const [w, h] = c.frame;
+  test(`タイルの分け方とまとめ方が Python 版と同じ (${w}x${h}、${c.cols}x${c.rows}、重なり ${c.overlap})`, () => {
+    const windows = tileWindows(w, h, c.cols, c.rows, c.overlap);
+    assert.deepEqual(windows, c.windows);
+    const got = mergeTiles(windows, c.per_tile, 0.45);
+    assert.ok(c.expected.length < c.per_tile.flat().length, "重なりでまとめられるものがないと比べにならない");
+    assert.equal(got.length, c.expected.length);
+    for (const [i, e] of c.expected.entries()) {
+      assert.equal(got[i].label, e.label);
+      assert.equal(got[i].confidence, e.confidence);
+      assert.deepEqual(got[i].box, e.box);
+    }
+  });
+}
+
+test("tileWindows: 大きさが 0 の画像は分けられない", () => {
+  assert.throws(() => tileWindows(0, 10, 2, 2), /大きさが 0/);
+});
 
 test("Gate: 2 回続けて見つけたら知らせ、クールダウン中は黙る", () => {
   let now = 0;

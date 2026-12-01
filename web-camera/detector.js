@@ -1,6 +1,7 @@
 // ブラウザの中だけでフンを検出する (サーバー不要)。
 // ONNX Runtime Web で poop.onnx を動かす。WebGPU が使えれば GPU、なければ WebAssembly (CPU)。
-// 前処理 (letterbox) と後処理 (しきい値・NMS) は src/poopcam/detector.py と同じ手順。
+// 前処理 (letterbox)・後処理 (しきい値・NMS)・タイル分割 (tile_windows・TiledDetector) は
+// src/poopcam/detector.py と同じ手順。変えたら tests/web/make_parity_fixture.py で固定データを作り直す。
 //
 // 準備: python scripts/prepare_web.py で web-camera/vendor/ に ONNX Runtime Web とモデルを置く。
 
@@ -28,6 +29,56 @@ export function rgbaToTensor(rgba, size = INPUT_SIZE, out = new Float32Array(3 *
     out[2 * plane + i] = rgba[p + 2] / 255;
   }
   return out;
+}
+
+/** Python の round() と同じ丸め (ちょうど .5 は偶数へ。Math.round は 2.5 を 3 にする)。 */
+export function pyRound(x) {
+  return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x);
+}
+
+/**
+ * width x height を cols x rows のタイルに分ける ([x1, y1, x2, y2] の配列)。detector.py の tile_windows と同じ。
+ * 隣り合うタイルは、タイルの大きさの overlap の割合だけ重ねる (境目で切れたフンも、隣のタイルに全体が入る)。
+ * 範囲がタイルの数より小さいときも、どのタイルも 1px 以上にする。
+ */
+export function tileWindows(width, height, cols = 1, rows = 1, overlap = 0.2) {
+  if (width < 1 || height < 1) throw new Error(`大きさが 0 の画像はタイルに分けられません: ${width}x${height}`);
+  const spans = (total, n) => {
+    const size = total / (1 + (n - 1) * (1 - overlap));
+    const step = size * (1 - overlap);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const start = Math.min(pyRound(i * step), total - 1);
+      out.push([start, Math.min(total, Math.max(start + 1, pyRound(i * step + size)))]);
+    }
+    return out;
+  };
+  const out = [];
+  for (const [y1, y2] of spans(height, rows)) {
+    for (const [x1, x2] of spans(width, cols)) out.push([x1, y1, x2, y2]);
+  }
+  return out;
+}
+
+/**
+ * タイルごとの検出結果 (perTile[i] の box はタイル windows[i] の中の座標) を、元の画像の座標に戻して
+ * まとめる。重なったタイルで同じものを 2 回見つけたときは、確信度の高い方だけ残す。
+ * detector.py の TiledDetector と同じ手順。
+ */
+export function mergeTiles(windows, perTile, iou) {
+  const found = [];
+  windows.forEach(([ox, oy], t) => {
+    for (const d of perTile[t]) {
+      const [x1, y1, x2, y2] = d.box;
+      found.push({ ...d, box: [x1 + ox, y1 + oy, x2 + ox, y2 + oy] });
+    }
+  });
+  const merged = [];
+  for (const label of [...new Set(found.map((d) => d.label))].sort()) {
+    const same = found.filter((d) => d.label === label);
+    for (const k of nms(same.map((d) => d.box), same.map((d) => d.confidence), iou)) merged.push(same[k]);
+  }
+  return merged.sort((a, b) => b.confidence - a.confidence);
 }
 
 /** クラスごとの NMS。boxes は [x1,y1,x2,y2] の配列。残す添字を返す。 */
@@ -203,11 +254,12 @@ export class BrowserDetector {
 
   /**
    * source (video / img / canvas) の 1 枚を検出する。box は source の座標。
+   * tiles ({ cols, rows, overlap }) を渡すと、タイルに分けて 1 枚ずつ推論する (既定は分けない)。
    * 入力のバッファ (this.input) とセッションを共有しているので、推論は受け付けた順に 1 つずつ行う
    * (監視の停止・再開や画像の検出が、実行中の推論と重なっても混ざらないように)。
    */
-  detect(source, sw, sh) {
-    const run = this.idle.then(() => this._detect(source, sw, sh));
+  detect(source, sw, sh, tiles = {}) {
+    const run = this.idle.then(() => this._detect(source, sw, sh, tiles));
     this.idle = run.then(() => {}, () => {}); // 失敗しても次の推論は行う
     return run;
   }
@@ -221,28 +273,56 @@ export class BrowserDetector {
     await this.session.release();
   }
 
-  async _detect(source, sw, sh) {
+  /**
+   * 4K など大きな画像の中の小さなフンは、全体を 640px に縮めると小さくなりすぎて見つからないので、
+   * タイルに分けて、元の解像度に近い大きさでモデルに渡す (サーバーの TiledDetector と同じ)。
+   * 推論はタイルの数だけ行う。
+   */
+  async _detect(source, sw, sh, { cols = 1, rows = 1, overlap = 0.2 } = {}) {
     const started = performance.now();
-    const lb = letterboxInfo(sw, sh);
+    const windows = tileWindows(sw, sh, cols, rows, overlap);
+    // 動画やカメラは、タイルの推論を待つ間も先へ進む。全タイルを同じコマから切り出すため、先に元の大きさで
+    // 1 枚に写しておく (Python の TiledDetector も、同じフレームの配列を分けている)
+    let frame = source;
+    if (windows.length > 1) {
+      this.frameCanvas ??= document.createElement("canvas");
+      const fc = this.frameCanvas;
+      if (fc.width !== sw || fc.height !== sh) {
+        fc.width = sw;
+        fc.height = sh;
+      }
+      fc.getContext("2d").drawImage(source, 0, 0, sw, sh);
+      frame = fc;
+    }
+    const perTile = [];
+    for (const [x1, y1, x2, y2] of windows) {
+      perTile.push(await this._detectRegion(frame, x1, y1, x2 - x1, y2 - y1));
+    }
+    return {
+      detections: windows.length === 1 ? perTile[0] : mergeTiles(windows, perTile, this.iou),
+      width: sw,
+      height: sh,
+      tiles: windows.length,
+      inference_ms: Math.round(performance.now() - started),
+      notified: [],
+    };
+  }
+
+  /** source の (sx, sy) から w x h の範囲を 1 回推論する。box はその範囲の中の座標。 */
+  async _detectRegion(source, sx, sy, w, h) {
+    const lb = letterboxInfo(w, h);
     const { ctx } = this;
     ctx.fillStyle = "rgb(114,114,114)";
     ctx.fillRect(0, 0, INPUT_SIZE, INPUT_SIZE);
-    ctx.drawImage(source, 0, 0, sw, sh, lb.left, lb.top, lb.newW, lb.newH);
+    ctx.drawImage(source, sx, sy, w, h, lb.left, lb.top, lb.newW, lb.newH);
     rgbaToTensor(ctx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data, INPUT_SIZE, this.input);
 
     const tensor = new this.ort.Tensor("float32", this.input, [1, 3, INPUT_SIZE, INPUT_SIZE]);
     const out = (await this.session.run({ [this.session.inputNames[0]]: tensor }))[this.session.outputNames[0]];
     const [, channels, anchors] = out.dims;
     const data = out.data ?? (await out.getData());
-    const detections = postprocess(data, channels - 4, anchors, lb, sw, sh, {
+    return postprocess(data, channels - 4, anchors, lb, w, h, {
       names: this.names, conf: this.conf, iou: this.iou, targets: this.targets,
     });
-    return {
-      detections,
-      width: sw,
-      height: sh,
-      inference_ms: Math.round(performance.now() - started),
-      notified: [],
-    };
   }
 }

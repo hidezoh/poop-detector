@@ -249,6 +249,12 @@ python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web と
   **古いスマホでの速さは未計測**です。遅いときは、設定の送信間隔を伸ばしてください。
 - 検出結果は Python 版とほぼ同じです (同じ写真で検出の有無は一致、枠は数 px、確信度は 0.0〜0.07 の差)。
   画像の縮小方法がブラウザと OpenCV で少し違うためです。
+- **4K など大きな映像の中の小さなフン**は、設定の「ブラウザ内検出のタイル分割」を選ぶと、サーバーと同じ手順
+  (`DETECT_TILE_COLS` / `DETECT_TILE_ROWS`、重なり 0.2) でタイルに分けて検出します (既定は分けない)。
+  推論はタイルの数だけ増えます (Mac の WebGPU で、4x2 は 1 枚約 0.2〜0.3 秒)。検出する範囲 (`DETECT_ROI`) の
+  切り出しは、サーバーだけです。
+  - 同梱モデルでは、天井の 4K カメラのフンは、タイルに分けても見つかりませんでした。自分のカメラの映像で
+    追加学習したモデル ([training/README.md](training/README.md)) を `prepare_web.py --model` で置くと見つかります。
 
 ### API
 
@@ -278,7 +284,7 @@ python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web と
 pip install -e ".[dev]"     # server の依存も入る
 pytest
 ruff check .
-node --test tests/web/detector.test.mjs   # ブラウザ内検出の後処理 (Node 22 で確認)
+node --test tests/web/detector.test.mjs   # ブラウザ内検出の後処理・タイル分割 (Node 22 で確認)
 ```
 
 ## ディレクトリ構成
