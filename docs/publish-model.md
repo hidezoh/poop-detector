@@ -86,7 +86,7 @@ Release に置いたファイルを、配る前に試します。手元の一覧
 ```bash
 cp models/latest.json dist/next.json    # name・version・label・url・sha256・size・names などを新しい版に書き換える
 python scripts/prepare_web.py --manifest dist/next.json   # Release から取得し、SHA-256・大きさ・クラス名を確かめる
-poopcam-server --dry-run    # PWA の「このブラウザの中で検出」で、フンの写真・録画に枠が付くこと
+poopcam-server --dry-run    # PWA の「見張る場所」を「このスマホ」にして、フンの写真・録画に枠が付くこと
 ```
 
 サーバーで検出するときは、同じファイルを `MODEL_PATH` に置き、`MODEL_UPDATE=off` にして確かめます
