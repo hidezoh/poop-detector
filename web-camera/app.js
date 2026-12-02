@@ -431,7 +431,7 @@ function drawOverlay() {
   const [mw, mh] = mediaSize();
   if (!r || !mw) return;
   // カメラの古い結果は消す (送信間隔の 2.5 倍を過ぎたら)。選んだ画像の結果は残す。
-  // サーバーにつないだカメラのコマも残す (出しているコマを検出した結果なので、ずれない)
+  // サーバーにつないだカメラのコマも残す (コマと結果を一緒に替えるので、出しているコマを検出した結果。ずれない)
   if (!showingStill && frameView.hidden && performance.now() - lastResultAt > settings.interval * 2500) return;
 
   // 位置と倍率の計算は geometry.js (video / img は object-fit: contain)
@@ -683,12 +683,14 @@ async function tick() {
  * 前と同じ番号のコマなら検出しない (同じ 1 コマを何度も検出して「続けて見つけた」と数えないため)。
  * 受け取れないとき (カメラにつないでいるところ・映像が届かない・サーバーにつながらない) は、状態の欄に出して、
  * 次の間隔で取り直す。
+ * 画面のコマは、検出が終わってから結果と一緒に替える (前のコマの枠が、新しいコマに重ならないように)。
  */
 async function detectServerFrame() {
   const id = startId;
   const current = () => running && id === startId;
   inFlight = true;
   let frame = null;
+  let shown = false; // 受け取ったコマを画面に出したか
   try {
     const got = await fetchFrame(relayFrom, { token: settings.token, lastSeq });
     frame = got.frame ?? null;
@@ -700,7 +702,13 @@ async function detectServerFrame() {
       return;
     }
     lastSeq = got.seq;
-    showFrame(frame);
+    // 結果がまだないとき (始めた直後・AI の準備中) は、検出を待たずにコマを出す (重なる枠がない)。
+    // 結果があるときは、検出が終わってから結果と一緒に替える。推論の間に画面が描き直されても
+    // (WebGPU は GPU を待つ間に描き直す)、前のコマの枠が新しいコマに重ならないように
+    if (!lastResult) {
+      showFrame(frame);
+      shown = true;
+    }
     const det = await getDetector();
     if (!current()) return;
     const r = await det.detect(frame.image, frame.width, frame.height, tileOptions(settings.tiles));
@@ -709,7 +717,8 @@ async function detectServerFrame() {
     feedAlarm(r, det.targets);
     r.notified = r.rang; // ブラウザ内検出は LINE / FCM に通知しない。鳴らし始めたことを「検出」として出す
     setState(watchingText("relay"), "ok");
-    showResult(r, r.inference_ms);
+    if (!shown) showFrame(frame);
+    showResult(r, r.inference_ms); // 枠を描き直す (コマと同じ処理の中なので、食い違った画面は出ない)
   } catch (e) {
     if (!current()) return;
     if (e instanceof FrameError) {
@@ -723,7 +732,14 @@ async function detectServerFrame() {
       }
       setState(frameErrorText(kind), kind === "starting" ? "busy" : "error");
     } else {
-      showError(e); // モデルがないときなど
+      // 検出できなかったコマは、前の結果の枠を消してから出す (サーバーのコマの枠は時間では消さないので、
+      // 残すと、次に検出できるまで、新しいコマに前の枠が重なったままになる)
+      if (frame) {
+        lastResult = null;
+        if (!shown) showFrame(frame);
+        drawOverlay();
+      }
+      showError(e); // モデルがないとき・推論に失敗したときなど
     }
   } finally {
     frame?.close(); // 4K のコマで約 33MB。表示は frameView に写してある
