@@ -81,18 +81,24 @@ def setup_logging(s: Settings) -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
-def run(settings: Settings, camera: Camera, detector: AnyDetector, notifiers: list[Notifier],
-        storage: ImageStorage, stop_event: threading.Event, *, once: bool = False,
+def run(settings: Settings, camera: Camera, detector: AnyDetector | list[AnyDetector],
+        notifiers: list[Notifier], storage: ImageStorage, stop_event: threading.Event, *,
+        once: bool = False,
         dry_run: bool = False, clock: Callable[[], float] | None = None,
         paced: bool = True, updater: ModelUpdater | None = None) -> bool:
     """カメラから一定間隔で検出する。1 コマでも処理できたら True を返す。
 
+    detector: 起動時の検出器。1 つだけ入れたリストで渡すと、取り出して空にする。呼ぶ側に残さない
+        ため (引数で渡すと、呼ぶ側にも終わるまで残る)。差し替えたあとに、使わなくなった起動時の
+        セッション (とモデルのメモリ) を持ち続けないように。
     clock: 通知の判定 (連続検出・クールダウン) に使う時計。録画を流すときは、動画の時刻を渡す。
     paced: False なら、間隔を待たずに次のコマを読む (録画を流すとき)。
     updater: 渡すと (MODEL_UPDATE=auto)、別のスレッドで一覧ファイルを確かめ、新しいモデルの準備が
         できたら、コマの切れ目で差し替える。
     カメラに finished があって True になったら (録画の終わり)、終わる。
     """
+    if isinstance(detector, list):
+        detector = detector.pop()
     pipeline = DetectionPipeline(
         detector, notifiers, storage, settings.cooldown_sec,
         1 if once else settings.min_consecutive_hits, dry_run=dry_run,
@@ -102,6 +108,7 @@ def run(settings: Settings, camera: Camera, detector: AnyDetector, notifiers: li
     logger.info("監視を開始: 対象=%s 間隔=%.1fs クールダウン=%.0fs",
                 sorted(detector.target_classes or []), settings.detection_interval_sec,
                 settings.cooldown_sec)
+    del detector  # ここからは pipeline.detector だけを使う (差し替えたら、起動時のものを手放す)
     if updater is not None:
         updater.start_background(stop_event)
     frames = detected = notified = 0
@@ -153,7 +160,8 @@ def cli(argv: list[str] | None = None) -> None:
     # MODEL_UPDATE=auto なら、前に取得したモデル (なければ MODEL_PATH) で動き出す
     updater = (ModelUpdater(settings, build=build_detector)
                if settings.model_update == "auto" else None)
-    detector = updater.load_initial() if updater else build_detector(settings)
+    # 起動時の検出器は、ここに残さずに run へ渡す (リストで渡し、run が取り出す)
+    initial = [updater.load_initial() if updater else build_detector(settings)]
     camera: Camera
     if args.image:
         camera = ImageFileCamera(args.image)
@@ -165,7 +173,7 @@ def cli(argv: list[str] | None = None) -> None:
     # 一覧ファイルを確かめ続けるのは、カメラで監視するときだけ (画像・録画・--once では確かめない)
     live = not (args.image or args.video or args.once)
     try:
-        processed = run(settings, camera, detector,
+        processed = run(settings, camera, initial,
                         [] if args.dry_run else build_notifiers(settings),
                         ImageStorage.from_settings(settings), stop_event,
                         once=args.once, dry_run=args.dry_run, clock=clock,

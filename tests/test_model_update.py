@@ -452,8 +452,12 @@ def test_raspberry_pi_loop_swaps_the_detector_between_frames(settings, tmp_path)
     stop = threading.Event()
     initial = updater.load_initial()
     camera = LoopCamera(stop, seen, weakref.ref(initial))
-    assert run(settings, camera, initial, [], ImageStorage(tmp_path / "cap"),
+    holder = [initial]
+    del initial
+    # main.cli と同じく、起動時の検出器をリストで渡し、呼ぶ側に残さない
+    assert run(settings, camera, holder, [], ImageStorage(tmp_path / "cap"),
                stop, dry_run=True, paced=False, updater=updater)
+    assert holder == []
 
     assert camera.reads < camera.limit, "上限まで回っても、差し替わりませんでした"
     assert updater.current.version == 2
@@ -461,6 +465,8 @@ def test_raspberry_pi_loop_swaps_the_detector_between_frames(settings, tmp_path)
     tags = loop_tags(seen)
     switched = tags.index("v2")
     assert switched > 0 and set(tags[:switched]) == {"local"} and set(tags[switched:]) == {"v2"}
+    # 差し替えたあとは、起動時の検出器 (古いセッション) を手放している (Codex の指摘)
+    assert camera.initial_alive_after_swap is False
 
 
 def test_background_thread_prepares_and_apply_pending_swaps(settings, tmp_path):
