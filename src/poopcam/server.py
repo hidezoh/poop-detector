@@ -14,6 +14,9 @@
 WebSocket は接続直後の {"token": "<token>"} が必要になる (URL に入れるとログに残るため使わない)。
 Cloudflare Tunnel 等で外部公開するなら必ず設定する。
 
+PWA の静的ファイルには、Cloudflare の公開版 (docs/deploy-cloudflare.md) と同じく COOP / COEP などの
+ヘッダーを付ける (PWA_HEADERS)。crossOriginIsolated になり、ブラウザ内検出が複数スレッドで動く。
+
 起動:
     pip install -e ".[server]"
     poopcam-server            # 既定は 127.0.0.1:8000 (Cloudflare Tunnel から接続する)
@@ -46,7 +49,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from poopcam.config import Settings, get_settings
@@ -61,6 +64,21 @@ MAX_IMAGE_PIXELS = 4096 * 4096
 PUBLIC_API_PATHS = frozenset({"/api/health"})
 # multipart の区切りと camera_id などのフォーム項目の分 (画像そのものの上限は MAX_UPLOAD_BYTES)
 MULTIPART_OVERHEAD_BYTES = 64 * 1024
+# PWA の静的ファイルに付けるヘッダー。
+# Cloudflare の公開版 (docs/deploy-cloudflare.md の _headers) とそろえる
+PWA_HEADERS = {
+    # COOP / COEP で crossOriginIsolated にすると、ONNX Runtime Web (WebAssembly) が
+    # 複数スレッドで動く。PWA は外部のリソースを読まない (ONNX Runtime Web とモデルは
+    # vendor/ に置く) ので、COEP で読み込めなくなるものはない
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    # 使う前に毎回サーバーに確かめさせる (変わっていなければ ETag で 304)。付けないと、
+    # ブラウザが推測でしばらくキャッシュし、更新した直後に古い sw.js などが返ることがある。
+    # Cloudflare の既定 (public, max-age=0, must-revalidate) と同じ動きになる
+    "Cache-Control": "no-cache",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 
 def sanitize_camera_id(camera_id: str | None) -> str:
@@ -122,6 +140,28 @@ class RequestGuard:
             return message
 
         await self.app(scope, receive_limited, send)
+
+
+class StaticHeaders:
+    """PWA の静的ファイルの応答に、ヘッダー (PWA_HEADERS) を足す ASGI ラッパー。
+
+    静的ファイルのマウントにだけかぶせるので、API (/api/、/ws/) の応答には付かない。
+    応答がすでに同じ名前のヘッダーを持っていれば、そちらを残す。
+    """
+
+    def __init__(self, app: ASGIApp, headers: dict[str, str]) -> None:
+        self.app = app
+        self.headers = headers
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in self.headers.items():
+                    headers.setdefault(name, value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 def image_size(data: bytes) -> tuple[int, int] | None:
@@ -259,7 +299,8 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
 
     # PWA は API ルートの後にマウントする (先にマウントすると /api を食ってしまう)
     if web_dir and web_dir.is_dir():
-        app.mount("/", StaticFiles(directory=web_dir, html=True), name="web-camera")
+        app.mount("/", StaticHeaders(StaticFiles(directory=web_dir, html=True), PWA_HEADERS),
+                  name="web-camera")
     else:
         logger.warning("PWA のディレクトリがありません: %s (API のみ提供)", web_dir)
     return app

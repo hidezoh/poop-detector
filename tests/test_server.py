@@ -1,6 +1,10 @@
 """server.py (スマホモード) のテスト。検出器はスタブ、通知は記録するだけ。"""
 
 import asyncio
+import json
+import re
+from html.parser import HTMLParser
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -13,6 +17,8 @@ from poopcam.detector import Detection
 from poopcam.pipeline import DetectionPipeline
 from poopcam.server import check_exposure, create_app, image_size, sanitize_camera_id
 from poopcam.storage import ImageStorage
+
+WEB_CAMERA_DIR = Path(__file__).resolve().parents[1] / "web-camera"
 
 
 class StubDetector:
@@ -294,6 +300,92 @@ def test_serves_pwa(tmp_path):
     client, _ = make_client(tmp_path, web_dir=web)
     assert "Poop Camera" in client.get("/").text
     assert client.get("/api/health").status_code == 200  # API がマウントに食われない
+
+
+# Cloudflare の公開版 (docs/deploy-cloudflare.md の _headers) と同じ値
+EXPECTED_PWA_HEADERS = {
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-embedder-policy": "require-corp",
+    "cache-control": "no-cache",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+}
+
+
+def make_pwa(tmp_path):
+    web = tmp_path / "web"
+    (web / "vendor").mkdir(parents=True)
+    (web / "index.html").write_text("<title>Poop Camera</title>")
+    (web / "sw.js").write_text("// service worker")
+    (web / "vendor" / "model.json").write_text("{}")
+    return web
+
+
+@pytest.mark.parametrize("path", ["/", "/index.html", "/sw.js", "/vendor/model.json"])
+def test_pwa_has_cross_origin_isolation_headers(tmp_path, path):
+    """PWA の静的ファイルに COOP / COEP と Cache-Control を付ける (crossOriginIsolated にする)。"""
+    client, _ = make_client(tmp_path, web_dir=make_pwa(tmp_path))
+    r = client.get(path)
+    assert r.status_code == 200
+    assert {k: r.headers.get(k) for k in EXPECTED_PWA_HEADERS} == EXPECTED_PWA_HEADERS
+
+
+def test_pwa_headers_on_not_modified(tmp_path):
+    """Cache-Control: no-cache で確かめに来たとき (304) も、同じヘッダーを返す。"""
+    client, _ = make_client(tmp_path, web_dir=make_pwa(tmp_path))
+    etag = client.get("/sw.js").headers["etag"]
+    r = client.get("/sw.js", headers={"If-None-Match": etag})
+    assert r.status_code == 304
+    assert {k: r.headers.get(k) for k in EXPECTED_PWA_HEADERS} == EXPECTED_PWA_HEADERS
+
+
+def test_api_has_no_pwa_headers(tmp_path):
+    """API の応答には付けない (キャッシュの扱いは API ごとに決める)。"""
+    client, _ = make_client(tmp_path, web_dir=make_pwa(tmp_path))
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert not set(EXPECTED_PWA_HEADERS) & set(r.headers)
+
+
+class LoadedResources(HTMLParser):
+    """HTML が読み込むリソース (script・link・img などの src / href) を集める。
+
+    <a> はリンク先へ移るだけで読み込まないので除く。
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.urls: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "a":
+            self.urls += [v for k, v in attrs if k in ("src", "href", "srcset", "poster") and v]
+
+
+EXTERNAL_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
+# JS / CSS の中で、外部の URL を読み込む書き方 (import・fetch・Worker・url())
+EXTERNAL_LOAD = re.compile(
+    r"""(?:\bimport\s*\(?|\bfrom|\bfetch\s*\(|\bWorker\s*\(|\bimportScripts\s*\(|\burl\()"""
+    r"""\s*["'`]?(?:[a-z][a-z0-9+.-]*:)?//""",
+    re.IGNORECASE,
+)
+
+
+def test_pwa_loads_no_external_resources():
+    """PWA は外部のリソースを読まない。読むと、COEP (require-corp) で読み込めなくなる。"""
+    parser = LoadedResources()
+    parser.feed((WEB_CAMERA_DIR / "index.html").read_text(encoding="utf-8"))
+    assert "app.js" in parser.urls  # 集められていること
+    assert [u for u in parser.urls if EXTERNAL_URL.match(u)] == []
+
+    manifest = json.loads((WEB_CAMERA_DIR / "manifest.webmanifest").read_text(encoding="utf-8"))
+    icons = [icon["src"] for icon in manifest["icons"]]
+    assert [u for u in icons if EXTERNAL_URL.match(u)] == []
+
+    sources = [*WEB_CAMERA_DIR.glob("*.js"), *WEB_CAMERA_DIR.glob("*.css")]
+    assert sources
+    for f in sources:
+        assert EXTERNAL_LOAD.search(f.read_text(encoding="utf-8")) is None, f.name
 
 
 @pytest.mark.parametrize(("host", "token", "ok"), [
