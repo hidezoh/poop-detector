@@ -20,6 +20,8 @@
     <div id="stage">
       <video id="video" playsinline muted autoplay></video>
       <img id="still" alt="選んだ画像" hidden>
+      <!-- サーバーにつないだカメラ (Tapo など) から受け取ったコマ (設定の「映像」) -->
+      <canvas id="frame" hidden></canvas>
       <canvas id="overlay"></canvas>
       <div id="placeholder">「監視を開始」を押すとカメラが起動します</div>
     </div>
@@ -77,7 +79,15 @@
           </select>
         </label>
         <button type="button" id="testSound">音を試す</button>
-        <!-- 見張り方 (見張る場所・カメラ)。映像の選び方を足すときも、ここに並べる -->
+        <!-- 見張り方 (映像・見張る場所・カメラ) -->
+        <!-- サーバーにつないだカメラは、サーバーにカメラがあるとき (api/cameras) だけ選べる (app.js が切り替える) -->
+        <label>映像
+          <select name="source">
+            <option value="camera">このスマホのカメラ</option>
+            <option value="server" disabled>サーバーにつないだカメラ (Tapo など)</option>
+          </select>
+        </label>
+        <p id="sourceHint" class="hint" hidden></p>
         <label>見張る場所
           <select name="place">
             <option value="server">サーバー (LINE などにも通知)</option>

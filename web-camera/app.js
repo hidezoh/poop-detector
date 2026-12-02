@@ -7,18 +7,22 @@
 // - 対象 (フン) が見えている間は、この端末で音 (設定で選ぶ。既定はずんだもんの声) とバイブを鳴らし続ける。
 //   見えなくなるか、「音を止める」を押すと止まる (判定は alarm.js)
 // - カメラ (getUserMedia) は HTTPS か localhost でしか使えない
+// - 設定の「映像」で「サーバーにつないだカメラ」(Tapo など) を選ぶと、カメラの代わりに、サーバーから
+//   検出の間隔ごとに 1 コマ受け取り (api/frame。relay.js)、このスマホの中で検出する (LINE / FCM には送らない)
 
 import { Alarm, RINGING, SILENCED, clearSecFor, targetLabels } from "./alarm.js";
 import { BrowserDetector, Gate, ModelMissingError, fetchModelInfo } from "./detector.js";
 import {
-  CONNECTING_TEXT, MODEL_MISSING_NOTE, MODEL_MISSING_TEXT, PREPARING_TEXT, SERVER_LOST_TEXT, TOKEN_NEEDED_TEXT,
-  alertText, backendName, boxLabel, detailRows, fileVideoStateText, finishText, foundText, idleText,
-  imageResultText, isVideoFile, placeHintText, reconnectingText, resultText, silencedText, stopAlarmText,
-  targetsText, tileText, watchingText,
+  CONNECTING_TEXT, MODEL_MISSING_NOTE, MODEL_MISSING_TEXT, PREPARING_TEXT, RELAY_CHECKING_TEXT, SERVER_LOST_TEXT,
+  TOKEN_NEEDED_TEXT, TOKEN_WRONG_TEXT,
+  alertText, backendName, boxLabel, detailRows, fileVideoStateText, finishText, foundText, frameErrorText, idleText,
+  imageResultText, isVideoFile, placeHintText, placeholderText, reconnectingText, relayUnavailableText, resultText,
+  silencedText, sourceHintText, stopAlarmText, targetsText, tileText, watchingText,
 } from "./format.js";
 import {
   boxToScreen, captureLongSide, labelPosition, nextCaptureSide, overlayTransform, scaledSize, tileSeams,
 } from "./geometry.js";
+import { FrameError, fetchCameras, fetchFrame, framePath, waitedKind } from "./relay.js";
 import { loadSettings, parseSound, saveSettings, settingsFromForm, tileOptions } from "./settings.js";
 import { playAlert } from "./sounds.js";
 
@@ -31,6 +35,9 @@ const settingsDialog = $("settings");
 const settingsForm = $("settingsForm");
 const stopAlarmBtn = $("stopAlarm");
 const detailsBox = $("details");
+const frameView = $("frame"); // サーバーにつないだカメラから受け取ったコマ
+const sourceSelect = settingsForm.elements.source;
+const serverSourceOption = sourceSelect.querySelector('option[value="server"]');
 
 // 選んだ動画で「通知の条件を満たした」かを数える (サーバーの既定 MIN_CONSECUTIVE_HITS=1 と同じ)
 const MIN_HITS = 1;
@@ -73,8 +80,15 @@ let serverTargets = null; // サーバーの対象のクラス (/api/health の 
 let soundError = false;   // 鳴らせなかったことを、1 回だけ表示する
 let targetsLine = "—";    // 結果の行に、監視していないときに出す「見つけるもの」
 let modelInfo = null;     // ブラウザ内検出のモデル (vendor/model.json)
-// 状態の欄の「詳しく」に出す技術的な情報 (サーバーを確かめた結果・AI の準備の段階・最後の結果・エラー)
-const diag = { server: null, loading: null, result: null, error: null, note: null };
+// サーバーにつないだカメラの映像で監視している間は、コマを取る場所 (api/frame)。それ以外は null
+let relayFrom = null;
+let lastSeq = null;       // 最後に検出したコマの番号 (X-Frame-Seq)。同じ番号のコマは検出し直さない
+let startingSince = null; // サーバーが「カメラにつないでいるところ」(503 starting) を返し始めた時刻
+let cameraCheck = null;   // サーバーにつないだカメラがあるかを、最後に確かめた結果 (relay.js の fetchCameras)
+let cameraCheckId = 0;
+// 状態の欄の「詳しく」に出す技術的な情報 (サーバーを確かめた結果・AI の準備の段階・最後の結果・エラー・
+// サーバーにつないだカメラの最後のコマ)
+const diag = { server: null, loading: null, result: null, error: null, note: null, frame: null };
 
 /**
  * 見張る場所 (format.js の watchingText など)。「サーバー」を選んでいても、サーバーがなければこのスマホの中で
@@ -86,6 +100,8 @@ function place() {
   return "server";
 }
 const useBrowser = () => place() !== "server";
+/** 監視で見張る場所。「映像」がサーバーにつないだカメラなら、その映像をこのスマホの中で検出する ("relay")。 */
+const watchPlace = () => (settings.source === "server" ? "relay" : place());
 
 /** モデルと ONNX Runtime Web を最初の 1 回だけ読み込む。読み込みの段階は「詳しく」に出す。 */
 function getDetector() {
@@ -248,17 +264,52 @@ $("settingsBtn").addEventListener("click", () => {
   for (const [k, v] of Object.entries(settings)) {
     if (settingsForm.elements[k]) settingsForm.elements[k].value = v;
   }
-  showPlaceHint();
+  showSourceState();
   settingsDialog.showModal();
+  checkCameras(); // サーバーにつないだカメラがあるかを確かめ直す (分かったら選べるようにする)
 });
 
 /** 「見張る場所」で「サーバー」を選んでいても、サーバーがなくてこのスマホの中で見張るときは、そう書き添える。 */
 function showPlaceHint() {
   const hint = $("placeHint");
-  hint.textContent = settingsForm.elements.place.value === "server" && serverless ? placeHintText(place()) : "";
+  const f = settingsForm.elements;
+  hint.textContent = f.source.value !== "server" && f.place.value === "server" && serverless ? placeHintText(place()) : "";
   hint.hidden = !hint.textContent;
 }
 settingsForm.elements.place.addEventListener("change", showPlaceHint);
+
+/**
+ * 設定の「映像」。サーバーにつないだカメラは、サーバーにカメラがあるとき (api/cameras) だけ選べる。
+ * 選んでいるときは、このスマホの中で見張るので、「見張る場所」と「カメラ」(前面・背面) は使わない。
+ */
+function showSourceState() {
+  const status = cameraCheck?.status ?? null;
+  serverSourceOption.disabled = status !== "ok"; // 選んで保存していたときは、選んだまま理由を出す
+  const hint = $("sourceHint");
+  hint.textContent = sourceHintText(status, sourceSelect.value);
+  hint.hidden = !hint.textContent;
+  const relay = sourceSelect.value === "server";
+  settingsForm.elements.place.disabled = relay;
+  settingsForm.elements.facing.disabled = relay;
+  showPlaceHint();
+}
+sourceSelect.addEventListener("change", showSourceState);
+// トークンを入れたら、そのトークンでサーバーにつないだカメラがあるかを確かめる (保存する前に選べるように)
+settingsForm.elements.token.addEventListener("change", () => checkCameras(settingsForm.elements.token.value.trim()));
+
+/**
+ * サーバーにつないだカメラがあるかを確かめる (設定を開いたとき・トークンを入れたとき・止まっているときの表示・
+ * 監視を始めるとき)。待つ間に次の確認を始めていたら、古い結果では表示を変えない。
+ */
+async function checkCameras(token = settings.token) {
+  const id = ++cameraCheckId;
+  const check = await fetchCameras(token);
+  if (id === cameraCheckId) {
+    cameraCheck = check;
+    if (settingsDialog.open) showSourceState();
+  }
+  return check;
+}
 
 // 設定の画面で選んでいる音を、保存する前に鳴らしてみる
 $("testSound").addEventListener("click", () => {
@@ -323,7 +374,9 @@ function renderDetails() {
   if (!detailsBox.open) return;
   const list = $("detailList");
   list.textContent = "";
-  const rows = detailRows({ ...diag, place: place(), transport: settings.transport, model: modelInfo });
+  // 選んだ画像・動画は、映像の設定によらず、見張る場所の設定で検出する
+  const where = showingStill || fileVideo ? place() : watchPlace();
+  const rows = detailRows({ ...diag, place: where, transport: settings.transport, model: modelInfo });
   for (const [key, value] of rows) {
     const dt = document.createElement("dt");
     dt.textContent = key;
@@ -377,8 +430,9 @@ function drawOverlay() {
   const r = lastResult;
   const [mw, mh] = mediaSize();
   if (!r || !mw) return;
-  // カメラの古い結果は消す (送信間隔の 2.5 倍を過ぎたら)。選んだ画像の結果は残す
-  if (!showingStill && performance.now() - lastResultAt > settings.interval * 2500) return;
+  // カメラの古い結果は消す (送信間隔の 2.5 倍を過ぎたら)。選んだ画像の結果は残す。
+  // サーバーにつないだカメラのコマも残す (出しているコマを検出した結果なので、ずれない)
+  if (!showingStill && frameView.hidden && performance.now() - lastResultAt > settings.interval * 2500) return;
 
   // 位置と倍率の計算は geometry.js (video / img は object-fit: contain)
   const t = overlayTransform(w, h, mw, mh, r.width);
@@ -441,7 +495,9 @@ function drawTileGuides(ctx, r, t) {
 window.addEventListener("resize", drawOverlay);
 
 function mediaSize() {
-  return showingStill ? [still.naturalWidth, still.naturalHeight] : [video.videoWidth, video.videoHeight];
+  if (showingStill) return [still.naturalWidth, still.naturalHeight];
+  if (!frameView.hidden) return [frameView.width, frameView.height];
+  return [video.videoWidth, video.videoHeight];
 }
 
 // ---------- キャプチャと送信 ----------
@@ -479,7 +535,7 @@ async function sendHttp(blob, { notify = true } = {}) {
     // 状態の欄には一般向けの文を出し、元のエラー (「Failed to fetch」など) は「詳しく」に出す
     throw Object.assign(new Error(SERVER_LOST_TEXT), { detail: `api/detect: ${e.message}` });
   }
-  if (res.status === 401) throw new Error("トークンが違います (設定を確認)");
+  if (res.status === 401) throw new Error(TOKEN_WRONG_TEXT);
   if (!res.ok) throw new Error(`サーバーエラー ${res.status}`);
   const result = await res.json();
   return { result, elapsedMs: performance.now() - started };
@@ -521,7 +577,7 @@ function connectWs() {
     inFlight = false;
     wsReady = false;
     if (!running) return;
-    if (ev.code === 1008) { setState("トークンが違います (設定を確認)", "error"); return; }
+    if (ev.code === 1008) { setState(TOKEN_WRONG_TEXT, "error"); return; }
     // 指数バックオフで再接続 (最大 30 秒)
     const wait = Math.min(30000, 1000 * 2 ** wsRetry++);
     setState(reconnectingText(Math.round(wait / 1000)), "error");
@@ -541,6 +597,10 @@ async function tick() {
     return;
   }
   timer = setTimeout(tick, settings.interval * 1000);
+  if (relayFrom) {
+    if (!inFlight) await detectServerFrame();
+    return;
+  }
   if (inFlight || !video.videoWidth) return;
   // 推論や送信を待つ間に停止 (と再開) したら、その結果は捨てる。表示・音・通知の判定を変えず、
   // inFlight も新しい監視のものなので触らない (stop() が解除し、再開後は新しい監視が使う)
@@ -614,6 +674,111 @@ async function tick() {
     inFlight = false;
     showError(e);
   }
+}
+
+// ---------- サーバーにつないだカメラ (設定の「映像」。#44) ----------
+
+/**
+ * サーバーにつないだカメラの最新のコマを受け取って画面に出し、このスマホの中で検出する。
+ * 前と同じ番号のコマなら検出しない (同じ 1 コマを何度も検出して「続けて見つけた」と数えないため)。
+ * 受け取れないとき (カメラにつないでいるところ・映像が届かない・サーバーにつながらない) は、状態の欄に出して、
+ * 次の間隔で取り直す。
+ */
+async function detectServerFrame() {
+  const id = startId;
+  const current = () => running && id === startId;
+  inFlight = true;
+  let frame = null;
+  try {
+    const got = await fetchFrame(relayFrom, { token: settings.token, lastSeq });
+    frame = got.frame ?? null;
+    if (!current()) return;
+    startingSince = null;
+    diag.frame = { seq: got.seq, age: got.age, same: got.same };
+    if (got.same) {
+      renderDetails();
+      return;
+    }
+    lastSeq = got.seq;
+    showFrame(frame);
+    const det = await getDetector();
+    if (!current()) return;
+    const r = await det.detect(frame.image, frame.width, frame.height, tileOptions(settings.tiles));
+    if (!current()) return;
+    Object.assign(r, { local: true, backend: backendName(det.backend) });
+    feedAlarm(r, det.targets);
+    r.notified = r.rang; // ブラウザ内検出は LINE / FCM に通知しない。鳴らし始めたことを「検出」として出す
+    setState(watchingText("relay"), "ok");
+    showResult(r, r.inference_ms);
+  } catch (e) {
+    if (!current()) return;
+    if (e instanceof FrameError) {
+      // つないでいるところ (つないだ直後のふつうのこと) が長く続いたら、映像が届かないものとして知らせる
+      if (e.kind === "starting") startingSince ??= performance.now();
+      else startingSince = null;
+      const waited = startingSince === null ? 0 : (performance.now() - startingSince) / 1000;
+      const kind = waitedKind(e.kind, waited);
+      if (kind !== "starting") {
+        diag.error = kind === e.kind ? e.detail : `${e.detail} (${Math.round(waited)} 秒待っても届きません)`;
+      }
+      setState(frameErrorText(kind), kind === "starting" ? "busy" : "error");
+    } else {
+      showError(e); // モデルがないときなど
+    }
+  } finally {
+    frame?.close(); // 4K のコマで約 33MB。表示は frameView に写してある
+    if (id === startId) inFlight = false;
+  }
+}
+
+/** 受け取ったコマを画面に出す (元の大きさの canvas を、object-fit: contain で縮めて見せる)。 */
+function showFrame({ image, width, height }) {
+  if (frameView.width !== width || frameView.height !== height) {
+    frameView.width = width;
+    frameView.height = height;
+  }
+  frameView.getContext("2d").drawImage(image, 0, 0, width, height);
+  frameView.hidden = false;
+}
+
+function hideFrame() {
+  frameView.hidden = true;
+  frameView.width = 0; // コマの分のメモリを手放す
+  frameView.height = 0;
+}
+
+/**
+ * サーバーにつないだカメラの映像で監視を始める。カメラの許可 (getUserMedia) は求めない。
+ * サーバーにカメラがあるかを確かめてから始め、コマは tick が検出の間隔ごとに受け取る。
+ */
+async function startRelay(cancelled) {
+  starting = true;
+  toggleBtn.textContent = "起動を中止";
+  setState(RELAY_CHECKING_TEXT, "busy");
+  const check = await checkCameras();
+  if (cancelled()) return;
+  diag.server = check.detail;
+  if (check.status !== "ok") {
+    starting = false;
+    toggleBtn.textContent = "監視を開始";
+    setState(relayUnavailableText(check.status), "error");
+    return;
+  }
+  relayFrom = framePath(check.cameras[0]);
+  lastSeq = null;
+  startingSince = null;
+  diag.result = null;
+  diag.error = null;
+  diag.frame = null;
+  starting = false;
+  running = true;
+  stage.classList.add("running");
+  toggleBtn.textContent = "監視を停止";
+  requestWakeLock();
+  newAlarm();
+  // 最初の 1 コマは、サーバーがカメラにつなぐまで待つ (つないだ直後は 503 で、次の間隔で取り直す)
+  setState(detectorReady ? frameErrorText("starting") : PREPARING_TEXT, "busy");
+  tick();
 }
 
 // ---------- 画面を消さない (Wake Lock) ----------
@@ -829,6 +994,10 @@ async function start() {
   const cancelled = () => id !== startId; // 起動の途中で stop() が呼ばれた
   hideStill();
   clearFileVideo(); // 選んだ動画の最後のコマが残っていれば片付ける
+  if (settings.source === "server") {
+    await startRelay(cancelled);
+    return;
+  }
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     setState("カメラを使うには HTTPS で開いてください", "error");
     return;
@@ -901,6 +1070,9 @@ async function stop() {
   stream = null;
   video.srcObject = null;
   clearFileVideo();
+  relayFrom = null;
+  lastSeq = null;
+  hideFrame();
   // 解放は待たない (待つ間に次の start() が割り込んで、停止の表示と食い違わないように)
   wakeLock?.release().catch(() => {});
   wakeLock = null;
@@ -909,7 +1081,8 @@ async function stop() {
   stage.classList.remove("running");
   toggleBtn.textContent = "監視を開始";
   showTargets();
-  setState(idleText(place()));
+  $("placeholder").textContent = placeholderText(settings.source);
+  setState(idleText(watchPlace()));
 }
 
 toggleBtn.addEventListener("click", () => (running || starting ? stop() : start()));
@@ -926,6 +1099,11 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
  */
 async function showIdle() {
   const id = startId;
+  $("placeholder").textContent = placeholderText(settings.source);
+  if (settings.source === "server") {
+    await showIdleRelay(id);
+    return;
+  }
   let found;
   if (settings.place === "phone") {
     // このスマホで見張る設定なら、サーバーは要らない
@@ -952,6 +1130,31 @@ async function showIdle() {
     setState(SERVER_LOST_TEXT, "error");
   } else {
     showError(error); // モデルがない (静的ホスティングに vendor/ を置いていない) など
+  }
+}
+
+/**
+ * 止まっているときの状態 (映像がサーバーにつないだカメラのとき)。サーバーにカメラがあるかと、
+ * 見つけるもの (このスマホの中で検出するので、vendor/model.json) を出す。
+ */
+async function showIdleRelay(id) {
+  const check = await checkCameras();
+  let model = null;
+  let error = null;
+  try {
+    model = await loadModelInfo();
+  } catch (e) {
+    error = e;
+  }
+  if (id !== startId || running || starting) return; // 待つ間に監視・画像の検出を始めた
+  diag.server = check.detail;
+  if (check.status !== "ok") {
+    setState(relayUnavailableText(check.status), "error");
+  } else if (model) {
+    showTargets(model);
+    setState(idleText("relay"));
+  } else {
+    showError(error); // モデルがない
   }
 }
 

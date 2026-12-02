@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CONNECTING_TEXT, MODEL_MISSING_NOTE, MODEL_MISSING_TEXT, PREPARING_TEXT, SERVER_LOST_TEXT, TOKEN_NEEDED_TEXT,
+  CONNECTING_TEXT, MODEL_MISSING_NOTE, MODEL_MISSING_TEXT, NO_SERVER_CAMERA_TEXT, PREPARING_TEXT, RELAY_CHECKING_TEXT,
+  SERVER_LOST_TEXT, TOKEN_NEEDED_TEXT, TOKEN_WRONG_TEXT,
   alertText, backendName, boxLabel, detailRows, displayLabel, fileVideoStateText, finishText, formatTime, foundText,
-  idleText, imageResultText, isVideoFile, labelText, modelText, placeHintText, reconnectingText, resultText,
-  silencedText, stopAlarmText, targetsText, tileText, watchingText,
+  frameErrorText, frameText, idleText, imageResultText, isVideoFile, labelText, modelText, placeHintText,
+  placeholderText, reconnectingText, relayUnavailableText, resultText, silencedText, sourceHintText, stopAlarmText,
+  targetsText, tileText, watchingText,
 } from "../../web-camera/format.js";
 
 test("formatTime: 分:秒 (秒は 2 桁、負や数でないものは 0:00)", () => {
@@ -101,6 +103,36 @@ test("detailRows: サーバーは、通信 (WebSocket / HTTP)・推論と往復�
   assert.deepEqual(detailRows({ place: "phone", loading: "モデルをダウンロード中…" }).at(-1), ["準備", "モデルをダウンロード中…"]);
 });
 
+test("detailRows: サーバーにつないだカメラは、このスマホの中で検出し、受け取ったコマの番号を出す", () => {
+  const model = { source: "release", name: "poop-overhead", version: 1, sha256: "1dff294f35c97038" };
+  const result = {
+    local: true, backend: "WebAssembly", grid: { cols: 4, rows: 2, full: true }, inference_ms: 575,
+    detections: [{ label: "Poop" }], width: 3840, height: 2160,
+  };
+  const server = "つながっています (サーバーにつないだカメラ 1 台)";
+  assert.deepEqual(detailRows({ place: "relay", transport: "ws", server, frame: { seq: 12, age: 0.04 }, model, result }), [
+    ["検出する場所", "このスマホ (ブラウザの中)"],
+    ["映像", "サーバーにつないだカメラから受け取ります"],
+    ["サーバー", server],
+    ["コマ", "番号 12・届いてから 0.0 秒"],
+    ["モデル", "poop-overhead v1 (SHA-256 1dff294f35c9)"],
+    ["実行環境", "WebAssembly"],
+    ["タイル", "4x2 + 全体"],
+    ["推論", "575 ms"],
+    ["検出", "1 件"],
+    ["画像", "3840x2160"],
+  ]);
+  // まだコマを受け取っていない
+  assert.equal(detailRows({ place: "relay" }).find(([k]) => k === "コマ"), undefined);
+});
+
+test("frameText: 番号・届いてからの秒数・前と同じで検出しなかったこと", () => {
+  assert.equal(frameText({ seq: 3, age: 1.26 }), "番号 3・届いてから 1.3 秒");
+  assert.equal(frameText({ seq: 3, age: 3.1, same: true }), "番号 3・届いてから 3.1 秒・前と同じなので検出していません");
+  assert.equal(frameText({ seq: null, age: null }), "番号なし");
+  assert.equal(frameText(null), null);
+});
+
 test("modelText: vendor/model.json にある分だけ (名前・版・SHA-256 の先頭)", () => {
   const sha = "1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5";
   assert.equal(modelText({ source: "release", name: "poop-overhead", version: 2, sha256: sha }),
@@ -162,11 +194,50 @@ test("どこで見張っているか: 場所ごとの文 (LINE に届くかも�
   assert.match(placeHintText("fallback"), /サーバーにつながらないため/);
 });
 
+test("サーバーにつないだカメラ: このスマホの中で見張り、LINE には送らないことが分かる", () => {
+  assert.equal(watchingText("relay"), "📷 サーバーのカメラの映像を、このスマホの中で見張っています。LINE には送りません");
+  assert.equal(idleText("relay"), "停止中。開始すると、サーバーのカメラの映像を、このスマホの中で見張ります");
+  assert.equal(placeholderText("server"), "「監視を開始」を押すと、サーバーにつないだカメラの映像が出ます");
+  assert.equal(placeholderText("camera"), "「監視を開始」を押すとカメラが起動します");
+});
+
+test("サーバーにつないだカメラ: 受け取れないときの文 (種類ごと。次の間隔で取り直す)", () => {
+  assert.equal(frameErrorText("starting"), "📷 サーバーのカメラの映像を待っています…");
+  assert.equal(frameErrorText("stale"), "📷 サーバーのカメラの映像が届きません。カメラの電源や接続を確かめてください");
+  assert.equal(frameErrorText("none"), NO_SERVER_CAMERA_TEXT);
+  assert.equal(frameErrorText("token"), TOKEN_WRONG_TEXT);
+  assert.equal(frameErrorText("decode"), "📷 サーバーのカメラの映像を読み込めません");
+  assert.equal(frameErrorText("lost"), SERVER_LOST_TEXT);
+  // 監視を始めるときに、カメラがない・トークンがない
+  assert.equal(relayUnavailableText("token"), TOKEN_NEEDED_TEXT);
+  assert.equal(relayUnavailableText("badToken"), TOKEN_WRONG_TEXT);
+  assert.equal(relayUnavailableText("none"), NO_SERVER_CAMERA_TEXT);
+  assert.equal(relayUnavailableText("noserver"), "このページにはサーバーがないため、サーバーのカメラは使えません");
+  assert.equal(relayUnavailableText("down"), SERVER_LOST_TEXT);
+});
+
+test("sourceHintText: 選べない理由は、選んでいるときと、トークンで選べるときだけ出す", () => {
+  // サーバーにつないだカメラを選んでいる
+  assert.match(sourceHintText("ok", "server"), /このスマホの中で見張ります \(LINE には送りません\)/);
+  assert.match(sourceHintText(null, "server"), /確かめています/);
+  assert.match(sourceHintText("none", "server"), /カメラがつながっていないため/);
+  assert.match(sourceHintText("noserver", "server"), /サーバーがないため/);
+  assert.match(sourceHintText("down", "server"), /つながらないため/);
+  // トークンを入れれば、カメラがあるか確かめられる
+  assert.match(sourceHintText("token", "camera"), /使うには、アクセストークンが要ります/);
+  assert.match(sourceHintText("badToken", "camera"), /アクセストークンが違うため/);
+  // このスマホのカメラを選んでいて、Tapo などを使わない人には出さない
+  for (const status of ["ok", null, "none", "noserver", "down"]) assert.equal(sourceHintText(status, "camera"), "");
+});
+
 test("状態の文は、専門用語を使わず、幅 360px の画面で 2 行に収まる長さ", () => {
   const texts = [
     watchingText("server"), watchingText("phone"), watchingText("fallback"), reconnectingText(30),
     idleText("server"), idleText("phone"), idleText("fallback"), CONNECTING_TEXT, PREPARING_TEXT,
     SERVER_LOST_TEXT, TOKEN_NEEDED_TEXT, MODEL_MISSING_TEXT,
+    watchingText("relay"), idleText("relay"), RELAY_CHECKING_TEXT, TOKEN_WRONG_TEXT,
+    ...["starting", "stale", "none", "token", "decode", "lost"].map(frameErrorText),
+    ...["token", "badToken", "none", "noserver", "down"].map(relayUnavailableText),
   ];
   for (const t of texts) {
     assert.doesNotMatch(t, /WebSocket|HTTP|WebGPU|WebAssembly|推論|vendor|prepare_web|ONNX/, t);

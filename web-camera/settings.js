@@ -5,9 +5,12 @@ import { ALERT_SOUNDS } from "./sounds.js";
 
 export const STORAGE_KEY = "poop-camera-settings";
 export const DEFAULTS = {
-  cameraId: "phone", interval: 3, place: "server", transport: "ws", backend: "auto", tiles: "4x2", maxSide: "auto",
-  facing: "environment", sound: "zundamon", token: "", showDetails: false,
+  cameraId: "phone", interval: 3, source: "camera", place: "server", transport: "ws", backend: "auto", tiles: "4x2",
+  maxSide: "auto", facing: "environment", sound: "zundamon", token: "", showDetails: false,
 };
+// 映像: このスマホのカメラ / サーバーにつないだカメラ (Tapo など。#44)。
+// サーバーにつないだカメラは、サーバーから 1 コマずつ受け取り、このスマホの中で検出する (見張る場所は使わない)
+export const SOURCES = ["camera", "server"];
 // 見張る場所: サーバー (LINE などにも通知) / このスマホ (ブラウザの中で検出。サーバー不要)。
 // サーバーとの通信 (WebSocket / HTTP) は「詳しい設定」で選ぶ。
 // 以前は「送信方法」の 1 つ (transport の "browser") が「このスマホ」だった
@@ -26,6 +29,7 @@ const TILE_OVERLAP = 0.2; // サーバーの既定 (DETECT_TILE_OVERLAP=0.2) と
 export const parseSound = (v) => (ALERT_SOUNDS.includes(v) ? v : DEFAULTS.sound);
 export const parseTiles = (v) => (TILE_LAYOUTS.includes(v) ? v : DEFAULTS.tiles);
 export const parsePlace = (v) => (PLACES.includes(v) ? v : DEFAULTS.place);
+export const parseSource = (v) => (SOURCES.includes(v) ? v : DEFAULTS.source);
 export const parseTransport = (v) => (TRANSPORTS.includes(v) ? v : DEFAULTS.transport);
 
 /** 「送信画像の長辺」の値 (数か文字列) を、選べる大きさの数か "auto" にする。 */
@@ -60,6 +64,7 @@ export function loadSettings({ storage, location = globalThis.location, history 
   // 以前の「このブラウザの中で検出」(transport: "browser") は、「見張る場所」の「このスマホ」にする
   if (saved.place === undefined && s.transport === "browser") s.place = "phone";
   s.place = parsePlace(s.place);
+  s.source = parseSource(s.source);
   s.transport = parseTransport(s.transport);
   s.showDetails = s.showDetails === true; // 状態の欄の「詳しく」を開いているか
   // https://example.com/#token=xxx&camera=garden で開いたら保存して URL から消す。
@@ -90,6 +95,7 @@ export function settingsFromForm(f, current = DEFAULTS) {
     ...current,
     cameraId: f.cameraId.value.trim() || DEFAULTS.cameraId,
     interval: Math.max(1, Number(f.interval.value) || DEFAULTS.interval),
+    source: parseSource(f.source.value),
     place: parsePlace(f.place.value),
     transport: parseTransport(f.transport.value),
     backend: f.backend.value,

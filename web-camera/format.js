@@ -108,12 +108,15 @@ export function resultText(detections, { fileVideo = false, videoTime = 0, now =
 //   "server"   サーバーで検出 (LINE などにも知らせられる)
 //   "phone"    このスマホの中で検出 (設定で選んだとき・サーバーのない公開版)
 //   "fallback" サーバーにつながらず、このスマホの中に切り替えた
-// 古いスマホの狭い画面 (幅 360px) でも 2 行に収まる長さにする。絵文字は飾りで、文だけで分かるように書く
+//   "relay"    サーバーにつないだカメラ (Tapo など) の映像を受け取り、このスマホの中で検出 (設定の「映像」。#44)
+// 古いスマホの狭い画面 (幅 360px) でも 2 行に収まる長さにする。絵文字は飾りで、文だけで分かるように書く。
+// 「サーバーにつないだカメラ」は、2 行に収めるため、状態の文では「サーバーのカメラ」と縮める
 
 /** 監視中の状態。サーバーで検出しているとき、LINE などに知らせるかはサーバーの設定で決まる。 */
 export function watchingText(place) {
   if (place === "server") return "🖥 サーバーで見張っています。サーバーの設定に応じて、LINE などにも知らせます";
   if (place === "fallback") return "📱 サーバーにつながらず、このスマホの中で見張っています。LINE には送りません";
+  if (place === "relay") return "📷 サーバーのカメラの映像を、このスマホの中で見張っています。LINE には送りません";
   return "📱 このスマホの中で見張っています。音とバイブで知らせます (LINE には送りません)";
 }
 
@@ -121,8 +124,14 @@ export function watchingText(place) {
 export function idleText(place) {
   if (place === "server") return "停止中。開始すると、サーバーで見張ります";
   if (place === "fallback") return "停止中。サーバーにつながりません。開始すると、このスマホの中で見張ります";
+  if (place === "relay") return "停止中。開始すると、サーバーのカメラの映像を、このスマホの中で見張ります";
   return "停止中。開始すると、このスマホの中で見張ります (LINE には送りません)";
 }
+
+/** 映像の欄に、監視を始める前に出す案内。 */
+export const placeholderText = (source) => (source === "server"
+  ? "「監視を開始」を押すと、サーバーにつないだカメラの映像が出ます"
+  : "「監視を開始」を押すとカメラが起動します");
 
 export const CONNECTING_TEXT = "🖥 サーバーにつないでいます…";
 
@@ -134,6 +143,8 @@ export const PREPARING_TEXT = "📱 このスマホで使う AI を準備して�
 
 export const SERVER_LOST_TEXT = "サーバーにつながりません";
 export const TOKEN_NEEDED_TEXT = "設定の「アクセストークン」を入れてください";
+export const TOKEN_WRONG_TEXT = "トークンが違います (設定を確認)";
+
 // モデルがないとき。一般向けの文を状態の欄に、開発者向けの文 (置き方) を「詳しく」に出す
 export const MODEL_MISSING_TEXT = "見張るための AI が見つかりません。設置した人に連絡してください";
 export const MODEL_MISSING_NOTE = "web-camera/vendor/ にモデルがありません (python scripts/prepare_web.py で置く)";
@@ -145,13 +156,72 @@ export function placeHintText(place) {
   return "";
 }
 
+// ---------- サーバーにつないだカメラ (設定の「映像」。#44) ----------
+
+/** 監視を始めるときに、サーバーにつないだカメラがあるかを確かめている間。 */
+export const RELAY_CHECKING_TEXT = "📷 サーバーのカメラを確かめています…";
+export const NO_SERVER_CAMERA_TEXT = "サーバーにカメラがつながっていません。設定の「映像」を確かめてください";
+
+/** サーバーにつないだカメラを使えないとき (relay.js の fetchCameras の status ごと) の状態。 */
+export function relayUnavailableText(status) {
+  if (status === "token") return TOKEN_NEEDED_TEXT;
+  if (status === "badToken") return TOKEN_WRONG_TEXT;
+  if (status === "none") return NO_SERVER_CAMERA_TEXT;
+  if (status === "noserver") return "このページにはサーバーがないため、サーバーのカメラは使えません";
+  return SERVER_LOST_TEXT;
+}
+
+/** コマを受け取れなかったとき (relay.js の FrameError の kind ごと) の状態。次の間隔で取り直す。 */
+export function frameErrorText(kind) {
+  if (kind === "starting") return "📷 サーバーのカメラの映像を待っています…";
+  if (kind === "stale") return "📷 サーバーのカメラの映像が届きません。カメラの電源や接続を確かめてください";
+  if (kind === "none") return NO_SERVER_CAMERA_TEXT;
+  if (kind === "token") return TOKEN_WRONG_TEXT;
+  if (kind === "decode") return "📷 サーバーのカメラの映像を読み込めません";
+  return SERVER_LOST_TEXT;
+}
+
+/**
+ * 設定の「映像」に添える説明。status は fetchCameras の status (確かめている間は null)、selected は選んでいる値。
+ * サーバーにつないだカメラを選べない理由は、それを選んでいるときと、トークンが要るときだけ出す
+ * (Tapo などを使わない人に、毎回「選べません」と出さないため)。
+ */
+export function sourceHintText(status, selected) {
+  // カメラがあるかは、トークンがないと分からない
+  if (status === "token") return "サーバーにつないだカメラを使うには、アクセストークンが要ります";
+  if (status === "badToken") return "アクセストークンが違うため、サーバーにつないだカメラがあるか確かめられません";
+  if (selected !== "server") return "";
+  if (status === "ok") return "サーバーにつないだカメラの映像は、このスマホの中で見張ります (LINE には送りません)";
+  if (status === null || status === undefined) return "サーバーにつないだカメラがあるか、確かめています…";
+  if (status === "none") return "サーバーにカメラがつながっていないため、選べません";
+  if (status === "noserver") return "このページにはサーバーがないため、選べません";
+  return "サーバーにつながらないため、選べません";
+}
+
 // ---------- 「詳しく」 (技術的な情報) ----------
 
 const PLACE_NAMES = {
   server: "サーバー",
   phone: "このスマホ (ブラウザの中)",
   fallback: "このスマホ (サーバーにつながらないため)",
+  relay: "このスマホ (ブラウザの中)",
 };
+
+/** 「詳しく」の映像の行。 */
+function videoText(place) {
+  if (place === "server") return "サーバーに送ります";
+  if (place === "relay") return "サーバーにつないだカメラから受け取ります";
+  return "このスマホの外に送りません";
+}
+
+/** サーバーにつないだカメラから受け取った最後のコマ (番号・届いてからの秒数・検出し直さなかったか)。 */
+export function frameText(f) {
+  if (!f) return null;
+  const parts = [f.seq === null || f.seq === undefined ? "番号なし" : `番号 ${f.seq}`];
+  if (Number.isFinite(f.age)) parts.push(`届いてから ${f.age.toFixed(1)} 秒`);
+  if (f.same) parts.push("前と同じなので検出していません");
+  return parts.join("・");
+}
 
 /**
  * ブラウザ内検出のモデル (vendor/model.json)。名前・版・SHA-256 の先頭のうち、あるものだけ出す。
@@ -169,15 +239,16 @@ export function modelText(info) {
 /**
  * 「詳しく」に出す行 ([見出し, 値] の配列)。分からない項目は出さない。
  * d.place: 見張る場所、d.transport: サーバーとの通信 ("ws" / "http")、d.server: サーバーを確かめた結果、
- * d.model: vendor/model.json、d.loading: AI の準備の途中の段階、d.result: 最後の結果 (elapsedMs は往復の時間)、
+ * d.frame: サーバーにつないだカメラの最後のコマ (frameText)、d.model: vendor/model.json、d.loading: AI の準備の途中の段階、d.result: 最後の結果 (elapsedMs は往復の時間)、
  * d.error: 最後のエラー、d.note: 開発者向けの案内
  */
 export function detailRows(d) {
   const rows = [];
   const add = (key, value) => { if (value !== null && value !== undefined && value !== "") rows.push([key, String(value)]); };
   add("検出する場所", PLACE_NAMES[d.place]);
-  add("映像", d.place === "server" ? "サーバーに送ります" : "このスマホの外に送りません");
+  add("映像", videoText(d.place));
   add("サーバー", d.server);
+  if (d.place === "relay") add("コマ", frameText(d.frame));
   if (d.place === "server") add("通信", d.transport === "http" ? "HTTP (POST)" : "WebSocket");
   else add("モデル", d.model && modelText(d.model)); // サーバーのモデルは、まだ出せない
   add("準備", d.loading);
