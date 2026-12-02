@@ -159,18 +159,24 @@ class RtspCamera:
                 cap.release()
 
     def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                ok = self.step()
-            except Exception as e:
-                # 想定外の例外でスレッドが止まると、映像が二度と来なくなる。
-                # 例外のメッセージには URL (パスワード) が入りうるので、型の名前だけをログに出す
-                logger.error("RTSP の読み取りで想定外のエラー (%s): つなぎ直します",
-                             type(e).__name__)
-                self._drop_capture()
-                ok = False
-            if not ok:
-                self._stop.wait(self._reconnect_delay)
+        try:
+            while not self._stop.is_set():
+                try:
+                    ok = self.step()
+                except Exception as e:
+                    # 想定外の例外でスレッドが止まると、映像が二度と来なくなる。
+                    # 例外のメッセージには URL (パスワード) が入りうるので、型の名前だけをログに出す
+                    logger.error("RTSP の読み取りで想定外のエラー (%s): つなぎ直します",
+                                 type(e).__name__)
+                    self._drop_capture()
+                    ok = False
+                if not ok:
+                    self._stop.wait(self._reconnect_delay)
+        finally:
+            # 接続は、読んでいるこのスレッドが閉じる。close() の待ち時間より cap.read() が長く
+            # かかっても、読み終わったところで閉じる (サーバーは閉じて開き直すので、残すと
+            # カメラへの接続が増えていく。Tapo は同時につなげる数に上限がある)
+            self._drop_capture()
 
     def read(self) -> np.ndarray | None:
         """まだ返していない、最新の 1 コマ。
@@ -193,17 +199,16 @@ class RtspCamera:
             self._delivered = self._received
             return self._frame.copy()
 
-    def close(self) -> None:
+    def close(self, timeout: float = 5.0) -> None:
         self._stop.set()
         with self._cond:
             self._cond.notify_all()  # 待っている read() を起こす
         if self._thread is not None:
-            self._thread.join(timeout=5.0)
-            if self._thread.is_alive():  # read() で待っている最中は、解放せずに終わらせる
-                return
-        if self._cap is not None:
-            self._cap.release()
-            self._cap = None
+            # 接続はスレッドが終わるときに閉じる (_loop)。cap.read() で止まっていれば、
+            # 待ちきれずに戻るが、読み終わったところでスレッドが閉じる
+            self._thread.join(timeout=timeout)
+            return
+        self._drop_capture()
 
 
 class PiCamera2Camera:

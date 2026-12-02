@@ -266,3 +266,35 @@ def test_close_wakes_up_a_waiting_read():
     reader.join(timeout=2)
     assert not reader.is_alive() and result["frame"] is None
     assert time.monotonic() - started < 2
+
+
+class BlockingCapture(EndlessCapture):
+    """read() が、release_read が set されるまで返らないカメラ (応答しなくなった RTSP)。"""
+
+    def __init__(self):
+        self.reading = threading.Event()
+        self.release_read = threading.Event()
+        self.released = False
+
+    def read(self):
+        self.reading.set()
+        self.release_read.wait(5)
+        return True, frame(7)
+
+    def release(self):
+        self.released = True
+
+
+def test_close_releases_the_capture_even_when_a_read_is_stuck():
+    # 待ちきれずに close() が戻っても、読み終わったところでスレッドが接続を閉じる。
+    # サーバーはカメラを閉じて開き直すので、残すとカメラへの接続が増えていく
+    cap = BlockingCapture()
+    cam = RtspCamera(URL, capture_factory=lambda _u: cap)
+    assert cap.reading.wait(2)
+    cam.close(timeout=0.05)
+    assert not cap.released                              # まだ cap.read() の中
+    cap.release_read.set()
+    deadline = time.monotonic() + 2
+    while not cap.released and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert cap.released
