@@ -7,7 +7,7 @@ RTSP_URL を設定すると、サーバーにつないだカメラ (Tapo など)
 
 エンドポイント:
     GET  /               PWA (web-camera/) を配信
-    GET  /api/health     死活確認
+    GET  /api/health     死活確認と、使っているモデル (名前・版・表示名。ファイルのパスは出さない)
     POST /api/detect     multipart の image (JPEG/PNG) を受けて検出結果を返す
     WS   /ws/detect      最初に {"token": ...} を送り、{"ready": true} の後は
                          バイナリで JPEG を送ると 1 枚ごとに JSON で結果を返す
@@ -22,6 +22,9 @@ Cloudflare Tunnel 等で外部公開するなら必ず設定する。
 
 PWA の静的ファイルには、Cloudflare の公開版 (docs/deploy-cloudflare.md) と同じく COOP / COEP などの
 ヘッダーを付ける (PWA_HEADERS)。crossOriginIsolated になり、ブラウザ内検出が複数スレッドで動く。
+
+MODEL_UPDATE=auto なら、起動している間、背景のタスク (lifespan で始めて止める) で一覧ファイルを
+確かめ、新しいモデルに差し替える (model_update.ModelUpdater.run_async)。
 
 起動:
     pip install -e ".[server]"
@@ -61,6 +64,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from poopcam.camera import LoopingVideoCapture, RtspCamera, mask_url
 from poopcam.config import Settings, get_settings
+from poopcam.model_update import ModelInfo, ModelUpdater
 from poopcam.pipeline import DetectionPipeline, FrameResult
 from poopcam.relay import FrameRelay, FrameUnavailable
 
@@ -78,7 +82,7 @@ RELAY_CHECK_SEC = 5.0
 # 配るコマは、ブラウザにも途中 (Cloudflare) にも残さない
 FRAME_CACHE_CONTROL = "no-store"
 # PWA の静的ファイルに付けるヘッダー。
-# Cloudflare の公開版 (docs/deploy-cloudflare.md の _headers) とそろえる
+# Cloudflare の公開版 (deploy/cloudflare/_headers) とそろえる (tests/test_deploy_cloudflare.py)
 PWA_HEADERS = {
     # COOP / COEP で crossOriginIsolated にすると、ONNX Runtime Web (WebAssembly) が
     # 複数スレッドで動く。PWA は外部のリソースを読まない (ONNX Runtime Web とモデルは
@@ -246,12 +250,17 @@ async def close_idle_camera(relay: FrameRelay, every_sec: float = RELAY_CHECK_SE
 
 
 def create_app(settings: Settings, pipeline: DetectionPipeline,
-               web_dir: Path | None = None, *, relay: FrameRelay | None = None) -> FastAPI:
+               web_dir: Path | None = None, *, relay: FrameRelay | None = None,
+               updater: ModelUpdater | None = None) -> FastAPI:
+    """updater: 使っているモデルを /api/health に出す。enabled (MODEL_UPDATE=auto) なら、
+    起動している間、一覧ファイルを確かめて、新しいモデルに差し替える。"""
     # 起動している間ずっと動かす背景のタスク。lifespan で始め、終わるときに止める。
     # ほかの背景の処理 (モデルの確認など) も、ここに足す
     background: list[Callable[[], Coroutine[Any, Any, None]]] = []
     if relay is not None:
         background.append(lambda: close_idle_camera(relay))
+    if updater is not None and updater.enabled:
+        background.append(lambda: updater.run_async(pipeline))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -288,10 +297,13 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
+        model = updater.current if updater is not None else ModelInfo("local")
         return {
             "status": "ok",
             "target_classes": sorted(pipeline.detector.target_classes or []),
             "auth_required": token is not None,
+            # トークンなしで見えるので、公開したモデルの名前・版・表示名だけ (パスは出さない)
+            "model": model.public(),
         }
 
     @app.get("/api/cameras", dependencies=[Depends(require_token)])
@@ -417,8 +429,10 @@ def create_app_from_settings(settings: Settings | None = None, *, dry_run: bool 
     from poopcam.storage import ImageStorage
 
     s = settings or get_settings()
+    # MODEL_UPDATE=auto なら、前に取得したモデル (なければ MODEL_PATH) で動き出し、背景で確かめる
+    updater = ModelUpdater(s, build=build_detector)
     pipeline = DetectionPipeline(
-        build_detector(s),
+        updater.load_initial(),
         [] if dry_run else build_notifiers(s),
         ImageStorage.from_settings(s),
         s.cooldown_sec,
@@ -432,7 +446,7 @@ def create_app_from_settings(settings: Settings | None = None, *, dry_run: bool 
     if relay is not None:
         logger.info("サーバーにつないだカメラの映像を配ります (見ている人がいる間だけ読む): %s",
                     relay.name)
-    return create_app(s, pipeline, s.web_camera_dir, relay=relay)
+    return create_app(s, pipeline, s.web_camera_dir, relay=relay, updater=updater)
 
 
 def cli(argv: list[str] | None = None) -> None:

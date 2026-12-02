@@ -1,5 +1,5 @@
 # PR ごとと main への push で、lint とテストを動かす (#21)。
-# Python と Node の準備は .github/actions/ にまとめてある (公開のワークフロー #41 と共通にするため)。
+# Python と Node の準備は .github/actions/ にまとめてある (公開のワークフロー deploy-pwa.yml と共通)。
 # 使う Actions は、コミットの SHA で固定する。
 name: CI
 

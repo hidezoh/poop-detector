@@ -206,8 +206,9 @@ def test_download_with_wrong_hash_keeps_old_file_and_leaves_no_part(tmp_path):
     dest = tmp_path / "model.onnx"
     dest.write_bytes(b"old")
     s = FakeSession(*[FakeResponse(b"x" * len(BODY)) for _ in range(3)])
-    with pytest.raises(DownloadError):
+    with pytest.raises(DownloadError) as e:
         download(URL, dest, DIGEST, size=len(BODY), session=s, retries=3)
+    assert e.value.content_mismatch  # 取り直しても同じ (呼ぶ側は、同じ版を取得し直さない)
     assert len(s.calls) == 3
     assert dest.read_bytes() == b"old"
     assert not (tmp_path / "model.onnx.part").exists()
@@ -215,14 +216,16 @@ def test_download_with_wrong_hash_keeps_old_file_and_leaves_no_part(tmp_path):
 
 def test_download_http_error_is_retried_then_refused(tmp_path):
     s = FakeSession(FakeResponse(status_code=404), FakeResponse(status_code=404))
-    with pytest.raises(DownloadError):
+    with pytest.raises(DownloadError) as e:
         download(URL, tmp_path / "model.onnx", DIGEST, session=s, retries=2)
+    assert not e.value.content_mismatch  # 通信の失敗は、あとで取り直せる
     assert not (tmp_path / "model.onnx").exists()
 
 
 def test_download_stops_without_retry_when_too_large(tmp_path):
     s = FakeSession(FakeResponse(BODY + b"extra"), FakeResponse(BODY))
-    with pytest.raises(DownloadError, match="大きすぎます"):
+    with pytest.raises(DownloadError, match="大きすぎます") as e:
         download(URL, tmp_path / "model.onnx", DIGEST, size=len(BODY), session=s, retries=4)
+    assert e.value.content_mismatch
     assert len(s.calls) == 1
     assert list(tmp_path.iterdir()) == []
