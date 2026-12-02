@@ -26,11 +26,15 @@
     <!-- 見えている間は鳴らし続ける。鳴っている間だけ出す (床の近くに置いたスマホでも押しやすい大きさ) -->
     <button id="stopAlarm" type="button" hidden>🔕 音を止める</button>
 
-    <!-- 状態表示 -->
-    <section id="status" aria-live="polite">
-      <div><span id="dot" class="dot idle"></span><span id="state">停止中</span></div>
-      <div id="metrics">—</div>
-      <div id="last"></div>
+    <!-- 状態表示: どこで見張っているか (専門用語を使わない)・結果・知らせ。技術的な情報は「詳しく」の中だけ -->
+    <section id="status">
+      <div id="stateRow"><span id="dot" class="dot idle"></span><span id="state" aria-live="polite">停止中</span></div>
+      <div id="result">—</div>
+      <div id="last" aria-live="polite"></div>
+      <details id="details">
+        <summary>詳しく</summary>
+        <dl id="detailList"></dl>
+      </details>
     </section>
 
     <div class="buttons">
@@ -73,38 +77,14 @@
           </select>
         </label>
         <button type="button" id="testSound">音を試す</button>
-        <label>送信方法
-          <select name="transport">
-            <option value="ws">WebSocket (サーバーで検出)</option>
-            <option value="http">HTTP POST (サーバーで検出)</option>
-            <option value="browser">このブラウザの中で検出 (サーバー不要)</option>
+        <!-- 見張り方 (見張る場所・カメラ)。映像の選び方を足すときも、ここに並べる -->
+        <label>見張る場所
+          <select name="place">
+            <option value="server">サーバー (LINE などにも通知)</option>
+            <option value="phone">このスマホ (サーバー不要。音とバイブだけ)</option>
           </select>
         </label>
-        <label>ブラウザ内検出の実行環境
-          <select name="backend">
-            <option value="auto">自動 (GPU があれば GPU)</option>
-            <option value="wasm">WebAssembly (CPU)</option>
-            <option value="webgpu">WebGPU (GPU)</option>
-          </select>
-        </label>
-        <label>ブラウザ内検出のタイル分割 (高い所に置いたカメラなど、画面の中で小さなフン向け。分けるときは全体も見る)
-          <select name="tiles">
-            <option value="none">なし (画像全体を 1 回で。速い)</option>
-            <option value="2x2">2x2 + 全体 (推論 5 回)</option>
-            <option value="3x2">3x2 + 全体 (推論 7 回)</option>
-            <option value="4x2">4x2 + 全体 (推論 9 回。既定)</option>
-            <option value="4x3">4x3 + 全体 (推論 13 回)</option>
-          </select>
-        </label>
-        <label>送信画像の長辺 (px)
-          <select name="maxSide">
-            <option value="auto">自動 (選んだ画像・動画は元の大きさ、カメラは 960)</option>
-            <option value="640">640 (軽い)</option>
-            <option value="1280">1280 (小さいフンも見やすい)</option>
-            <option value="1920">1920</option>
-            <option value="3840">3840 (4K。重い)</option>
-          </select>
-        </label>
+        <p id="placeHint" class="hint" hidden></p>
         <label>カメラ
           <select name="facing">
             <option value="environment">背面カメラ</option>
@@ -114,6 +94,41 @@
         <label>アクセストークン
           <input name="token" type="password" autocomplete="off" placeholder="サーバーの SERVER_API_TOKEN">
         </label>
+        <!-- 専門的な設定 (ふだんは変えなくてよい) -->
+        <details id="advanced">
+          <summary>詳しい設定</summary>
+          <label>サーバーとの通信 (サーバーで見張るとき)
+            <select name="transport">
+              <option value="ws">WebSocket (既定)</option>
+              <option value="http">HTTP POST</option>
+            </select>
+          </label>
+          <label>送信画像の長辺 (px。サーバーで見張るとき)
+            <select name="maxSide">
+              <option value="auto">自動 (選んだ画像・動画は元の大きさ、カメラは 960)</option>
+              <option value="640">640 (軽い)</option>
+              <option value="1280">1280 (小さいフンも見やすい)</option>
+              <option value="1920">1920</option>
+              <option value="3840">3840 (4K。重い)</option>
+            </select>
+          </label>
+          <label>実行環境 (このスマホで見張るとき)
+            <select name="backend">
+              <option value="auto">自動 (GPU があれば GPU)</option>
+              <option value="wasm">WebAssembly (CPU)</option>
+              <option value="webgpu">WebGPU (GPU)</option>
+            </select>
+          </label>
+          <label>タイル分割 (このスマホで見張るとき。高い所に置いたカメラなど、画面の中で小さなフン向け。分けるときは全体も見る)
+            <select name="tiles">
+              <option value="none">なし (画像全体を 1 回で。速い)</option>
+              <option value="2x2">2x2 + 全体 (推論 5 回)</option>
+              <option value="3x2">3x2 + 全体 (推論 7 回)</option>
+              <option value="4x2">4x2 + 全体 (推論 9 回。既定)</option>
+              <option value="4x3">4x3 + 全体 (推論 13 回)</option>
+            </select>
+          </label>
+        </details>
         <div class="buttons">
           <button value="cancel" formnovalidate>キャンセル</button>
           <button value="save" class="primary">保存</button>

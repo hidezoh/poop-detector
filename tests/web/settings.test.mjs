@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  DEFAULTS, STORAGE_KEY, loadSettings, parseMaxSide, parseSound, parseTiles, saveSettings,
-  settingsFromForm, tileOptions,
+  DEFAULTS, STORAGE_KEY, loadSettings, parseMaxSide, parsePlace, parseSound, parseTiles, parseTransport,
+  saveSettings, settingsFromForm, tileOptions,
 } from "../../web-camera/settings.js";
 
 /** localStorage の偽物。getItem / setItem を投げるようにもできる (プライベートモードなど)。 */
@@ -60,6 +60,23 @@ test("選べる値はそのまま (文字列で保存されていても、長辺
   assert.equal(s.sound, "alarm");
 });
 
+test("以前の「このブラウザの中で検出」(transport: browser) は、見張る場所の「このスマホ」にする", () => {
+  const { s } = load({ transport: "browser" });
+  assert.equal(s.place, "phone");
+  assert.equal(s.transport, "ws"); // サーバーに戻したときの通信は既定
+  // 以前の WebSocket / HTTP は、見張る場所が「サーバー」で、通信はそのまま
+  assert.deepEqual([load({ transport: "http" }).s.place, load({ transport: "http" }).s.transport], ["server", "http"]);
+  // 今の書き方で保存したものは、そのまま
+  assert.equal(load({ place: "phone", transport: "http" }).s.transport, "http");
+  assert.equal(load({ place: "server", transport: "browser" }).s.place, "server");
+});
+
+test("「詳しく」を開いているかを覚える (true のときだけ開く)", () => {
+  assert.equal(load({ showDetails: true }).s.showDetails, true);
+  assert.equal(load({ showDetails: "yes" }).s.showDetails, false);
+  assert.equal(load(undefined).s.showDetails, false);
+});
+
 test("壊れた保存・読めない localStorage (プライベートモードなど) は既定値", () => {
   const broken = fakeStorage({ [STORAGE_KEY]: "{not json" });
   const { location, history } = fakeUrl();
@@ -92,6 +109,8 @@ test("値の正規化", () => {
   assert.deepEqual([640, "1280", 3840, 960, "auto", "x"].map(parseMaxSide), [640, 1280, 3840, "auto", "auto", "auto"]);
   assert.deepEqual(["none", "3x2", "4x3", "5x5", undefined].map(parseTiles), ["none", "3x2", "4x3", "4x2", "4x2"]);
   assert.deepEqual(["siren", "off", "nope"].map(parseSound), ["siren", "off", "zundamon"]);
+  assert.deepEqual(["server", "phone", "browser", undefined].map(parsePlace), ["server", "phone", "server", "server"]);
+  assert.deepEqual(["ws", "http", "browser", undefined].map(parseTransport), ["ws", "http", "ws", "ws"]);
   assert.deepEqual(tileOptions("4x2"), { cols: 4, rows: 2, overlap: 0.2, full: true }); // 分けるときは全体も見る
   assert.deepEqual(tileOptions("none"), { cols: 1, rows: 1, overlap: 0.2, full: false });
 });
@@ -99,15 +118,21 @@ test("値の正規化", () => {
 test("設定の画面の入力から、保存する設定を作る", () => {
   const form = (v) => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, { value: x }]));
   const base = {
-    cameraId: " garden ", interval: "2", transport: "http", backend: "wasm", tiles: "4x2",
+    cameraId: " garden ", interval: "2", place: "phone", transport: "http", backend: "wasm", tiles: "4x2",
     maxSide: "1920", facing: "user", sound: "siren", token: " tok ",
   };
   assert.deepEqual(settingsFromForm(form(base)), {
-    cameraId: "garden", interval: 2, transport: "http", backend: "wasm", tiles: "4x2",
-    maxSide: 1920, facing: "user", sound: "siren", token: "tok",
+    cameraId: "garden", interval: 2, place: "phone", transport: "http", backend: "wasm", tiles: "4x2",
+    maxSide: 1920, facing: "user", sound: "siren", token: "tok", showDetails: false,
   });
+  // 設定の画面にない値 (「詳しく」を開いているか) は、今の設定から引き継ぐ
+  assert.equal(settingsFromForm(form(base), { ...DEFAULTS, showDetails: true }).showDetails, true);
   // 空のカメラ名・送信間隔、1 未満の間隔、選べない値
-  const odd = settingsFromForm(form({ ...base, cameraId: "  ", interval: "", tiles: "9x9", maxSide: "auto", sound: "x" }));
+  const odd = settingsFromForm(form({
+    ...base, cameraId: "  ", interval: "", place: "x", transport: "browser", tiles: "9x9", maxSide: "auto", sound: "x",
+  }));
+  assert.equal(odd.place, "server");
+  assert.equal(odd.transport, "ws");
   assert.equal(odd.cameraId, "phone");
   assert.equal(odd.interval, 3);
   assert.equal(odd.tiles, "4x2");

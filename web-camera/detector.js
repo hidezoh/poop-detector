@@ -223,6 +223,30 @@ export class Gate {
 
 const ORT_DIR = new URL("vendor/ort/", import.meta.url).href;
 
+/** モデル (vendor/model.json・model.onnx) が置かれていない (scripts/prepare_web.py を実行していない) ときのエラー。 */
+export class ModelMissingError extends Error {
+  constructor(url, why) {
+    super(`${url} がありません (${why})`);
+    this.name = "ModelMissingError";
+  }
+}
+
+/**
+ * モデルの情報 (model.json: クラス名・知らせる対象・名前・版・SHA-256) を読む。
+ * ない (404)・JSON でない (静的ホスティングが、ないファイルの代わりに HTML を返した) ときは ModelMissingError。
+ * 通信できないときなどは、そのままのエラー。
+ */
+export async function fetchModelInfo(url, fetchImpl = globalThis.fetch) {
+  const res = await fetchImpl(url);
+  if (res.status === 404) throw new ModelMissingError(url, 404);
+  if (!res.ok) throw new Error(`${url} を読めません (${res.status})`);
+  try {
+    return await res.json();
+  } catch {
+    throw new ModelMissingError(url, "JSON ではありません");
+  }
+}
+
 async function pickBackend(preferred) {
   if (preferred === "wasm") return "wasm";
   try {
@@ -236,13 +260,13 @@ export class BrowserDetector {
   /**
    * @param {object} o
    * @param {string} o.modelUrl  poop.onnx の場所
-   * @param {string} o.namesUrl  クラス名などの JSON ({ names: [...], target_classes: [...] })
+   * @param {string} o.namesUrl  クラス名などの JSON ({ names: [...], target_classes: [...] }。fetchModelInfo)
    * @param {"auto"|"wasm"|"webgpu"} o.backend
    * @param {(text: string) => void} o.onStatus 読み込みの進み具合を知らせる
    */
   static async create({ modelUrl, namesUrl, backend = "auto", onStatus = () => {} }) {
     onStatus("モデルの設定を読み込み中…");
-    const info = await (await fetch(namesUrl)).json();
+    const info = await fetchModelInfo(namesUrl);
 
     const kind = await pickBackend(backend);
     onStatus(`ONNX Runtime (${kind === "webgpu" ? "WebGPU" : "WebAssembly"}) を読み込み中…`);
@@ -253,6 +277,7 @@ export class BrowserDetector {
 
     onStatus("モデルをダウンロード中…");
     const res = await fetch(modelUrl);
+    if (res.status === 404) throw new ModelMissingError(modelUrl, 404);
     if (!res.ok) throw new Error(`モデルを取得できません (${res.status}): ${modelUrl}`);
     const bytes = new Uint8Array(await res.arrayBuffer());
 
@@ -275,6 +300,7 @@ export class BrowserDetector {
   constructor(ort, session, info, backend) {
     this.ort = ort;
     this.session = session;
+    this.info = info; // model.json (画面の「詳しく」に、モデルの名前・版・SHA-256 を出す)
     this.names = info.names;
     this.targets = info.target_classes?.length ? new Set(info.target_classes) : null;
     this.backend = backend;

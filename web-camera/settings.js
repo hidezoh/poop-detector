@@ -5,9 +5,14 @@ import { ALERT_SOUNDS } from "./sounds.js";
 
 export const STORAGE_KEY = "poop-camera-settings";
 export const DEFAULTS = {
-  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", tiles: "4x2", maxSide: "auto",
-  facing: "environment", sound: "zundamon", token: "",
+  cameraId: "phone", interval: 3, place: "server", transport: "ws", backend: "auto", tiles: "4x2", maxSide: "auto",
+  facing: "environment", sound: "zundamon", token: "", showDetails: false,
 };
+// 見張る場所: サーバー (LINE などにも通知) / このスマホ (ブラウザの中で検出。サーバー不要)。
+// サーバーとの通信 (WebSocket / HTTP) は「詳しい設定」で選ぶ。
+// 以前は「送信方法」の 1 つ (transport の "browser") が「このスマホ」だった
+export const PLACES = ["server", "phone"];
+export const TRANSPORTS = ["ws", "http"];
 // 「送信画像の長辺」で選べる大きさ (ほかは「自動」)
 export const MAX_SIDES = [640, 1280, 1920, 3840];
 // ブラウザ内検出のタイル分割で選べる「列x行」と「なし」。サーバーの DETECT_TILE_COLS / ROWS と同じ意味。
@@ -20,6 +25,8 @@ const TILE_OVERLAP = 0.2; // サーバーの既定 (DETECT_TILE_OVERLAP=0.2) と
 
 export const parseSound = (v) => (ALERT_SOUNDS.includes(v) ? v : DEFAULTS.sound);
 export const parseTiles = (v) => (TILE_LAYOUTS.includes(v) ? v : DEFAULTS.tiles);
+export const parsePlace = (v) => (PLACES.includes(v) ? v : DEFAULTS.place);
+export const parseTransport = (v) => (TRANSPORTS.includes(v) ? v : DEFAULTS.transport);
 
 /** 「送信画像の長辺」の値 (数か文字列) を、選べる大きさの数か "auto" にする。 */
 export function parseMaxSide(v) {
@@ -50,6 +57,11 @@ export function loadSettings({ storage, location = globalThis.location, history 
   s.maxSide = parseMaxSide(s.maxSide);
   s.tiles = parseTiles(s.tiles);
   s.sound = parseSound(s.sound);
+  // 以前の「このブラウザの中で検出」(transport: "browser") は、「見張る場所」の「このスマホ」にする
+  if (saved.place === undefined && s.transport === "browser") s.place = "phone";
+  s.place = parsePlace(s.place);
+  s.transport = parseTransport(s.transport);
+  s.showDetails = s.showDetails === true; // 状態の欄の「詳しく」を開いているか
   // https://example.com/#token=xxx&camera=garden で開いたら保存して URL から消す。
   // # 以降 (フラグメント) はサーバーに送られないので、アクセスログにトークンが残らない
   const params = new URLSearchParams(location.hash.slice(1));
@@ -69,12 +81,17 @@ export function saveSettings(s, storage) {
   } catch { /* 保存できなくても動かす */ }
 }
 
-/** 設定の画面の入力 (form.elements) から、保存する設定を作る。 */
-export function settingsFromForm(f) {
+/**
+ * 設定の画面の入力 (form.elements) から、保存する設定を作る。
+ * 設定の画面にない値 (「詳しく」を開いているか) は、今の設定 current から引き継ぐ。
+ */
+export function settingsFromForm(f, current = DEFAULTS) {
   return {
+    ...current,
     cameraId: f.cameraId.value.trim() || DEFAULTS.cameraId,
     interval: Math.max(1, Number(f.interval.value) || DEFAULTS.interval),
-    transport: f.transport.value,
+    place: parsePlace(f.place.value),
+    transport: parseTransport(f.transport.value),
     backend: f.backend.value,
     tiles: parseTiles(f.tiles.value),
     maxSide: parseMaxSide(f.maxSide.value),
