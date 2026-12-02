@@ -65,12 +65,15 @@ TARGET_CLASSES=["Poop"]
 **高い所に置いた 4K のカメラ (Tapo など) で使うなら**、追加学習したモデル `poop-overhead.onnx` を
 [GitHub の Releases](https://github.com/hidezoh/poopcam/releases/tag/poop-overhead-v1) から取得します
 (モデルカードも同じページにあります)。一般の写真でも、同梱の `poop.onnx` と同じくらい見つけます。
+どの版が最新かは、一覧ファイル [`models/latest.json`](models/latest.json) に書いてあります
+(`url`・`sha256`・`names`。書式は [docs/publish-model.md](docs/publish-model.md) の「一覧ファイル」)。
+下の例は、今の最新の poop-overhead v1 です。
 
 ```bash
 curl -L -o src/poopcam/models/poop-overhead.onnx \
     https://github.com/hidezoh/poopcam/releases/download/poop-overhead-v1/poop-overhead.onnx
 shasum -a 256 src/poopcam/models/poop-overhead.onnx
-# 1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5 と同じこと
+# models/latest.json の sha256 (1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5) と同じこと
 ```
 
 ```dotenv
@@ -262,7 +265,8 @@ cloudflared tunnel --url http://localhost:8000
 
 ```bash
 python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web とモデルを置く (約 45MB、Git 管理外)
-# モデルは、既定で Releases の poop-overhead v1 を取得する。同梱の poop.onnx を使うなら --model src/poopcam/models/poop.onnx
+# モデルは、一覧ファイル models/latest.json の版 (今は poop-overhead v1) を Releases から取得し、ハッシュを確かめる。
+# 同梱の poop.onnx を使うなら --model src/poopcam/models/poop.onnx
 ```
 
 - **サーバーありで開くとき**: 設定の「送信方法」を「このブラウザの中で検出」にします。
@@ -284,7 +288,7 @@ python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web と
   分けているときは、映像の上にタイルの境目 (点線) と「タイル 4x2 + 全体」を表示します。推論は 9 回になります
   (Mac の WebGPU で、1 枚約 0.2〜0.3 秒)。速さを優先するなら「なし」を選びます。検出する範囲 (`DETECT_ROI`) の
   切り出しは、サーバーだけです。
-  - 高い所に置いた 4K のカメラ (Tapo) の映像は、`prepare_web.py` の既定のモデル (poop-overhead v1) で、4x2 にすると見つかります。
+  - 高い所に置いた 4K のカメラ (Tapo) の映像は、`prepare_web.py` の既定のモデル (今は poop-overhead v1) で、4x2 にすると見つかります。
     分けないと見つかりません。1920 に縮めた録画や、スマホのアプリの画面写真も同じです。
     同梱の `poop.onnx` では、タイルに分けても見つかりませんでした。
 

@@ -72,8 +72,8 @@ Mac (Apple M3、8 コア) で、`poopcam-server --dry-run` に同じ画像を続
 
 ## クラウドに置くときに要るもの
 
-1. **Docker のイメージ**: 検出サーバー (Python + ONNX Runtime + OpenCV) に、Releases の poop-overhead v1 を取得して
-   ハッシュを確かめる手順を入れます (`scripts/prepare_web.py` と同じ値)。
+1. **Docker のイメージ**: 検出サーバー (Python + ONNX Runtime + OpenCV) に、一覧ファイル `models/latest.json` の版
+   (今は poop-overhead v1) を Releases から取得してハッシュを確かめる手順を入れます (`scripts/prepare_web.py` と同じ一覧ファイル)。
 2. **HTTPS**: Cloudflare Tunnel を VM から張れば、公開の IP アドレスを開けずに済みます (今の家の Mac と同じ形)。
 3. **秘密情報**: `SERVER_API_TOKEN` と LINE / FCM の鍵は、各サービスの秘密情報の仕組みで渡します (イメージに入れない)。
 4. **LINE に画像を付ける場合**: 画像の置き場所が要ります (S3、または S3 互換の Cloudflare R2。`storage.py` の S3)。
