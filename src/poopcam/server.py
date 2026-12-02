@@ -65,7 +65,7 @@ PUBLIC_API_PATHS = frozenset({"/api/health"})
 # multipart の区切りと camera_id などのフォーム項目の分 (画像そのものの上限は MAX_UPLOAD_BYTES)
 MULTIPART_OVERHEAD_BYTES = 64 * 1024
 # PWA の静的ファイルに付けるヘッダー。
-# Cloudflare の公開版 (docs/deploy-cloudflare.md の _headers) とそろえる
+# Cloudflare の公開版 (deploy/cloudflare/_headers) とそろえる (tests/test_deploy_cloudflare.py)
 PWA_HEADERS = {
     # COOP / COEP で crossOriginIsolated にすると、ONNX Runtime Web (WebAssembly) が
     # 複数スレッドで動く。PWA は外部のリソースを読まない (ONNX Runtime Web とモデルは
