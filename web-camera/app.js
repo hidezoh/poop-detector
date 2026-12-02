@@ -119,7 +119,8 @@ const watchPlace = () => (settings.source === "server" ? "relay" : place());
  * 出す)。新しい版を裏で準備してあれば、ここで差し替える (推論の切れ目。#40)。
  */
 function getDetector() {
-  if (nextDetector) swapDetector();
+  // 選んだ動画を検出している間は替えない (1 本の動画の集計に、2 つの版の結果を混ぜない)
+  if (nextDetector && !fileVideo) swapDetector();
   if (detectorPromise) return detectorPromise;
   const gen = detectorGen;
   const pending = BrowserDetector.create({
@@ -186,6 +187,9 @@ async function loadModelInfo() {
   return info;
 }
 
+/** 例外の説明 (ONNX Runtime は、message のない例外を投げることがある)。 */
+const errorMessage = (e) => (e instanceof Error && e.message) || String(e);
+
 /** 新しい版を確かめる頃か (監視中に MODEL_CHECK_SEC ごと)。 */
 const modelCheckDue = () => modelCheckedAt === null || performance.now() - modelCheckedAt >= MODEL_CHECK_SEC * 1000;
 
@@ -217,7 +221,7 @@ async function checkBrowserModel(fetched) {
   try {
     info ??= await fetchModelInfo(MODEL_INFO_URL);
   } catch (e) {
-    diag.modelCheck = modelCheckText("unreachable", { error: e.message });
+    diag.modelCheck = modelCheckText("unreachable", { error: errorMessage(e) });
     return;
   }
   if (gen !== detectorGen) return;
@@ -227,18 +231,25 @@ async function checkBrowserModel(fetched) {
   }
   diag.modelCheck = modelCheckText("preparing", { info });
   renderDetails();
-  let det;
+  let det = null;
   try {
-    // 今の版で検出を続けながら準備する (状態の欄は変えない)
+    // 今の版で検出を続けながら準備する (状態の欄は変えない)。1 回試しに推論してから、差し替える候補にする
+    // (入力の大きさが固定のモデルなどは、推論のときに初めて失敗する。差し替えてからでは、今の版に戻れない)
     det = await BrowserDetector.create({
       infoUrl: MODEL_INFO_URL, info, token: settings.token, backend: settings.backend,
     });
+    if (gen !== detectorGen) throw new DetectorReleasedError(); // 待つ間に実行環境を変えた
+    // 試しの推論は、今の版の推論の合間に行う (2 つのセッションの推論は、同時に行えない)
+    const using = await detectorPromise;
+    await using.exclusive(() => det.check());
   } catch (e) {
-    diag.modelCheck = modelCheckText("failed", { error: e.message });
+    det?.release().catch(() => {});
+    diag.modelCheck = modelCheckText("failed", { error: errorMessage(e) });
     return;
   }
   if (gen !== detectorGen) { // 待つ間に実行環境を変えた (作り直すので、この検出器は使わない)
     det.release().catch(() => {});
+    diag.modelCheck = null;
     return;
   }
   nextDetector?.release().catch(() => {});
@@ -255,7 +266,7 @@ async function checkServerModel() {
     serverTargets = new Set(health.target_classes ?? []);
     diag.modelCheck = modelCheckText("server");
   } catch (e) {
-    diag.modelCheck = modelCheckText("unreachable", { error: e.message });
+    diag.modelCheck = modelCheckText("unreachable", { error: errorMessage(e) });
   }
 }
 
@@ -1017,6 +1028,8 @@ async function startFileVideo(file) {
   const current = () => id === startId;
   hideStill();
   clearFileVideo();
+  // 新しい版を準備してあれば、動画を始める前に替える (動画の途中では替えない。getDetector)
+  if (nextDetector) swapDetector();
   fileVideoUrl = URL.createObjectURL(file);
   fileVideo = true;
   video.srcObject = null;

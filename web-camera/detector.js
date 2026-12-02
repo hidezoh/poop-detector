@@ -317,6 +317,13 @@ export async function fetchModel(info, infoUrl, { token = "", fetchImpl = global
   return bytes;
 }
 
+/** 試しの推論に使う、何も描いていない画像。 */
+function blankImage(size = 64) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  return c;
+}
+
 async function pickBackend(preferred) {
   if (preferred === "wasm") return "wasm";
   try {
@@ -391,9 +398,26 @@ export class BrowserDetector {
    */
   detect(source, sw, sh, tiles = {}) {
     if (this.released) return Promise.reject(new DetectorReleasedError());
-    const run = this.idle.then(() => this._detect(source, sw, sh, tiles));
-    this.idle = run.then(() => {}, () => {}); // 失敗しても次の推論は行う
+    return this.exclusive(() => this._detect(source, sw, sh, tiles));
+  }
+
+  /**
+   * 受け付けた推論が終わってから fn を行い、fn が終わるまで次の推論を始めない (fn が失敗しても、次の推論は行う)。
+   * 新しい版の試しの推論 (check) を、今の版の推論と重ねないために使う。ONNX Runtime Web は、2 つのセッションの
+   * 推論を同時に行えない (WebGPU では「Session already started」で失敗する)。
+   */
+  exclusive(fn) {
+    const run = this.idle.then(fn);
+    this.idle = run.then(() => {}, () => {});
     return run;
+  }
+
+  /**
+   * 1 回試しに推論する (失敗したら例外)。入力の大きさが固定のモデル (例: 320) などは、セッションは作れても、
+   * 推論のときに初めて失敗する。新しい版に差し替える前に確かめる (サーバーの model_update.try_inference と同じ)。
+   */
+  async check(source = blankImage()) {
+    await this.detect(source, source.width, source.height);
   }
 
   /**

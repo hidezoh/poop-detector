@@ -186,6 +186,34 @@ test("BrowserDetector: release() を呼んだあとの detect() は DetectorRele
   assert.deepEqual(steps, ["start 1", "end 1"]);
 });
 
+test("BrowserDetector: exclusive() は、受け付けた推論が終わってから行い、終わるまで次の推論を始めない", async () => {
+  const steps = [];
+  const det = fakeDetector(steps);
+  const first = det.detect(1);
+  const other = det.exclusive(async () => {
+    steps.push("check start");
+    await new Promise((r) => setTimeout(r, 5));
+    steps.push("check end");
+    throw new Error("試しの推論に失敗");
+  });
+  const second = det.detect(2); // 失敗しても、次の推論は行う
+  assert.equal(await first, 1);
+  await assert.rejects(other, /試しの推論/);
+  assert.equal(await second, 2);
+  assert.deepEqual(steps, ["start 1", "end 1", "check start", "check end", "start 2", "end 2"]);
+});
+
+test("BrowserDetector: check() は 1 回試しに推論し、失敗したら例外 (差し替える前に確かめる)", async () => {
+  const det = fakeDetector([]);
+  const seen = [];
+  det._detect = async (source, sw, sh) => { seen.push([source.name, sw, sh]); return { detections: [] }; };
+  await det.check({ name: "blank", width: 64, height: 64 });
+  assert.deepEqual(seen, [["blank", 64, 64]]);
+  // 入力の大きさが固定のモデル: セッションは作れても、推論で失敗する
+  det._detect = async () => { throw new Error("Got invalid dimensions for input: images"); };
+  await assert.rejects(det.check({ width: 64, height: 64 }), /invalid dimensions/);
+});
+
 test("fetchModelInfo: model.json がない (404)・HTML が返った (静的ホスティング) ときは ModelMissingError", async () => {
   const reply = (status, body) => async () => new Response(body, { status });
   const info = { names: ["Home", "Poop"], target_classes: ["Poop"] };
