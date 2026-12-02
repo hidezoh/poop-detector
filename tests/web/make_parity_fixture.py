@@ -102,14 +102,25 @@ def make_tile_cases() -> list[dict]:
     """
     rng = np.random.default_rng(11)
     cases = []
-    # (幅, 高さ, 列, 行, 重なり)。10x6 の 3 列・重なり 0.5 は、ちょうど .5 の丸め (2.5) が起きる
-    for w, h, cols, rows, overlap in [(3840, 2160, 4, 2, 0.2), (3840, 2160, 3, 2, 0.2),
-                                      (2868, 1320, 4, 2, 0.2), (1280, 720, 4, 3, 0.25),
-                                      (1001, 999, 6, 5, 0.5), (10, 6, 3, 2, 0.5),
-                                      (5, 3, 4, 2, 0.2)]:
+    # (幅, 高さ, 列, 行, 重なり, 範囲全体も見るか)。10x6 の 3 列・重なり 0.5 は、ちょうど .5 の丸め
+    # (2.5) が起きる。範囲全体も見るときは、境目で切れる大きな物も置く
+    # (含まれる枠を消す処理も比べる)
+    for w, h, cols, rows, overlap, full in [(3840, 2160, 4, 2, 0.2, False),
+                                            (3840, 2160, 3, 2, 0.2, False),
+                                            (2868, 1320, 4, 2, 0.2, False),
+                                            (1280, 720, 4, 3, 0.25, False),
+                                            (1001, 999, 6, 5, 0.5, False),
+                                            (10, 6, 3, 2, 0.5, False),
+                                            (5, 3, 4, 2, 0.2, False),
+                                            (3840, 2160, 4, 2, 0.2, True),
+                                            (1280, 720, 4, 2, 0.2, True),
+                                            (2868, 1320, 2, 2, 0.2, True)]:
         objects = []
-        for _ in range(8):
-            ow, oh = (int(v) for v in rng.integers(max(2, w // 40), max(3, w // 12), 2))
+        for i in range(8):
+            # 範囲全体も見るときは、半分の物を大きくする (幅の 1/6〜1/2。タイルの境目をまたぐ)
+            lo, hi = (w // 6, w // 2) if full and i % 2 else (w // 40, w // 12)
+            ow, oh = (int(v) for v in rng.integers(max(2, lo), max(3, hi), 2))
+            oh = min(oh, h - 1)
             x1, y1 = int(rng.integers(0, max(1, w - ow))), int(rng.integers(0, max(1, h - oh)))
             objects.append((NAMES[int(rng.integers(0, len(NAMES)))],
                             (x1, y1, min(w, x1 + ow), min(h, y1 + oh))))
@@ -118,9 +129,9 @@ def make_tile_cases() -> list[dict]:
         frame = np.zeros((h, w, 2), dtype=np.int32)
         frame[..., 0] = np.arange(w)[None, :]
         frame[..., 1] = np.arange(h)[:, None]
-        res = TiledDetector(fake, cols=cols, rows=rows, overlap=overlap).detect(frame)
+        res = TiledDetector(fake, cols=cols, rows=rows, overlap=overlap, full=full).detect(frame)
         cases.append({
-            "frame": [w, h], "cols": cols, "rows": rows, "overlap": overlap,
+            "frame": [w, h], "cols": cols, "rows": rows, "overlap": overlap, "full": full,
             "windows": fake.windows,
             "per_tile": [[{"label": d.label, "confidence": d.confidence, "box": list(d.box)}
                           for d in ds] for ds in fake.per_tile],

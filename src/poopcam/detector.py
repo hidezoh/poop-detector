@@ -81,6 +81,36 @@ def nms(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> list[int
     return keep
 
 
+# タイルの結果をまとめるとき、確信度の高い枠に、面積のこの割合より多くが含まれる枠は消す
+CONTAINED_THRESHOLD = 0.7
+
+
+def suppress_contained(dets: list[Detection],
+                       threshold: float = CONTAINED_THRESHOLD) -> list[Detection]:
+    """確信度の高い順に見て、面積の threshold より多くが、先に残した枠に含まれる枠を消す。
+
+    タイルの境目で切れた大きなフンは、タイルごとに一部分だけを見つけた小さな枠になる。大きさの
+    違う枠どうしは IoU (nms) が小さく消えないので、小さい方の面積に対する重なりで比べる。
+    """
+    def area(b: tuple[int, int, int, int]) -> int:
+        return (b[2] - b[0]) * (b[3] - b[1])
+
+    keep: list[Detection] = []
+    for d in sorted(dets, key=lambda d: d.confidence, reverse=True):
+        a = d.box
+        inside = False
+        for k in keep:
+            b = k.box
+            inter = (max(0, min(a[2], b[2]) - max(a[0], b[0]))
+                     * max(0, min(a[3], b[3]) - max(a[1], b[1])))
+            if inter / max(min(area(a), area(b)), 1e-9) > threshold:
+                inside = True
+                break
+        if not inside:
+            keep.append(d)
+    return keep
+
+
 def _read_class_names(session: Any) -> list[str] | None:
     """ultralytics がエクスポートした ONNX のメタデータからクラス名を読む。"""
     try:
@@ -200,17 +230,33 @@ def tile_windows(width: int, height: int, cols: int, rows: int,
     return [(x1, y1, x2, y2) for y1, y2 in spans(height, rows) for x1, x2 in spans(width, cols)]
 
 
+def detect_windows(width: int, height: int, cols: int, rows: int, overlap: float = 0.2,
+                   full: bool = False) -> list[tuple[int, int, int, int]]:
+    """検出に使う範囲 (x1, y1, x2, y2)。タイル (tile_windows) に、full なら範囲全体を最後に足す。
+
+    タイルに分けると、タイルの境目で切れた大きなフン (近くで撮ったもの) を見落とすことがある。
+    範囲全体も 1 回推論すれば、小さなフンはタイルで、大きなフンは全体で見つけられる。
+    タイルが 1 枚 (分けない) なら、それが範囲全体なので足さない。
+    """
+    windows = tile_windows(width, height, cols, rows, overlap)
+    if full and len(windows) > 1:
+        windows.append((0, 0, width, height))
+    return windows
+
+
 class TiledDetector:
     """画像の一部 (roi) を切り出し、タイルに分けて 1 枚ずつ検出する。結果は元の画像の座標で返す。
 
     高解像度の映像 (4K など) の中の小さなフンは、画像全体を 640px に縮めると数十 px になり、
     学習データの大きさ (中央値 86px) から外れて見つからない。床の部分だけをタイルに分ければ、
     元の解像度に近い大きさでモデルに渡せる。代わりに、推論の回数がタイルの数だけ増える。
+    full なら、範囲全体も 1 回推論する (タイルの境目で切れる大きなフンも見つかる。detect_windows)。
     """
 
     def __init__(self, detector: Detector,
                  roi: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
-                 cols: int = 1, rows: int = 1, overlap: float = 0.2) -> None:
+                 cols: int = 1, rows: int = 1, overlap: float = 0.2,
+                 full: bool = False) -> None:
         x1, y1, x2, y2 = roi
         if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
             raise ValueError(f"roi は 0 <= 左 < 右 <= 1、0 <= 上 < 下 <= 1 にしてください: {roi}")
@@ -223,6 +269,7 @@ class TiledDetector:
         self.cols = cols
         self.rows = rows
         self.overlap = overlap
+        self.full = full
 
     @property
     def target_classes(self) -> set[str] | None:
@@ -238,8 +285,8 @@ class TiledDetector:
         rx2, ry2 = max(rx1 + 1, round(self.roi[2] * w)), max(ry1 + 1, round(self.roi[3] * h))
         region = frame[ry1:ry2, rx1:rx2]
         found: list[Detection] = []
-        for tx1, ty1, tx2, ty2 in tile_windows(region.shape[1], region.shape[0],
-                                               self.cols, self.rows, self.overlap):
+        for tx1, ty1, tx2, ty2 in detect_windows(region.shape[1], region.shape[0], self.cols,
+                                                 self.rows, self.overlap, self.full):
             ox, oy = rx1 + tx1, ry1 + ty1  # タイルの左上の、元の画像での位置
             for d in self.detector.detect(region[ty1:ty2, tx1:tx2]):
                 b = d.box
@@ -248,13 +295,18 @@ class TiledDetector:
         return self._merge(found)
 
     def _merge(self, found: list[Detection]) -> list[Detection]:
-        """重なったタイルで同じものを 2 回見つけたときは、確信度の高い方だけ残す。"""
+        """重なったタイル (と範囲全体) で同じものを 2 回見つけたときは、確信度の高い方だけ残す。
+
+        境目で切れて一部分だけを見つけた枠も、それを含む確信度の高い枠があれば消す
+        (suppress_contained)。
+        """
         merged: list[Detection] = []
         for label in sorted({d.label for d in found}):
             same = [d for d in found if d.label == label]
             boxes = np.array([d.box for d in same], dtype=np.float32)
             scores = np.array([d.confidence for d in same], dtype=np.float32)
-            merged.extend(same[k] for k in nms(boxes, scores, self.detector.iou_threshold))
+            kept = [same[k] for k in nms(boxes, scores, self.detector.iou_threshold)]
+            merged.extend(suppress_contained(kept))
         return sorted(merged, key=lambda d: d.confidence, reverse=True)
 
 
