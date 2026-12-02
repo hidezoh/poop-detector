@@ -63,6 +63,15 @@
 24. **`/api/frame`・`/api/cameras` はトークンが要り、`/api/health` にはカメラのことを出さない** (家にカメラがあることを、外に知らせないため)。トークンは URL に入れず `Authorization` ヘッダーで送る (アクセスログに残さない)。トークンのない要求では、カメラを読み始めない (`RequestGuard` が先に断る)。応答には `Cache-Control: no-store` を付け、ブラウザにも途中 (Cloudflare) にも残さない。
 25. **Cloudflare Tunnel を通して開くと、映像のコマが家の外 (Cloudflare) を往復する。** スマホが同じ LAN にいても同じ。通信量は下の「サーバーから配る映像の通信量」の計算のとおりで、3 秒ごとに 1 台で 1 時間に約 1.4GB。`FRAME_JPEG_QUALITY` (既定 85。PWA がサーバーに送るときの画質 0.85 と同じ) と検出の間隔で減らせる。本物の Tapo での実測 (画質ごとの大きさと、検出への影響) は #16 と一緒に行う。Cloudflare の規約で、Tunnel で大きな画像を流し続けてよいかも、まだ確かめていない。
 
+### 公開版の PWA
+
+26. **公開版の PWA は、GitHub Actions (`.github/workflows/deploy-pwa.yml`) が `main` で公開し直す** (2026-12-02、#41)。一覧ファイル `models/latest.json`・`web-camera/`・`deploy/cloudflare/` などが `main` で変わると、公開版も新しい版に替わる。手作業の公開と同じスクリプト (`deploy/cloudflare/build-site.sh`・`scripts/check_pwa.py`) を使い、手順書と中身がずれないようにした。`_headers` と `wrangler.jsonc` も、手順書の中だけでなくリポジトリのファイルにした。Python・Node の準備は CI (19) と同じものを使う。
+    - **secret は `main` だけで使う。** GitHub の environment `cloudflare` に置き、`main` からしか使えないようにする。PR では secret を使わずに、公開用のフォルダを確かめて `wrangler deploy --dry-run` を通す (fork からの PR にも secret を渡さない)。
+    - **secret がまだないときは、公開を飛ばして知らせる (失敗にしない)** (#47 で決めた)。secret を作って置くのは人の作業で、置くまで公開版は変わらない。片方だけのときは置き忘れなので、失敗にして気づけるようにする。
+    - **アカウントに紐づく URL を、ログに出さない** (公開リポジトリの Actions のログは誰でも読める)。`wrangler deploy` の表示は、`*.workers.dev` とメールアドレスの形を伏せてから出す。公開を確かめる URL は、Issue の案 (URL も secret に置く) ではなく、wrangler の出力ファイル (`WRANGLER_OUTPUT_FILE_PATH`) の `targets` から読み、`::add-mask::` で伏せる。置く secret を増やさずに済み、実際に公開した先を確かめられるため。`scripts/check_pwa.py` は URL を環境変数で受け取り、通信の失敗も例外の種類だけを出す (requests の例外の文字列は URL を含む)。
+    - 公開のあと、`vendor/model.json` の版・`vendor/model.onnx` の SHA-256 が一覧ファイルと、`sw.js` が手元と同じかを確かめる (手順書の「確かめること」を自動にした)。公開の直後は前の版が返ることがあるので、10 秒あけて 6 回まで確かめ直す。
+    - 手元で確かめたこと (2026-12-02): `onnxruntime` のない Python 3.11 (`requests` だけ) で `prepare_web.py` が動く (クラス名は一覧ファイルの `names` から読み、ONNX との照合だけ飛ばす)。`wrangler deploy --dry-run` は、ログインなしで通り、`assets.directory` がないなどの設定の誤りで失敗する。ただし `_headers` の書式は見ないので、`_headers` はテストで読み (サーバーの `PWA_HEADERS` と同じか)、公開用のフォルダでも同じかを確かめる。`wrangler dev` で公開用のフォルダを配信すると、`check_pwa.py` が通り (ヘッダー・wasm の `Content-Type`・`api/health` の 404)、`_headers` 自体は配信されない。
+
 ## 計測の記録
 
 ### ブラウザ内検出・同梱モデル (2026-11-29〜30)

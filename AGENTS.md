@@ -26,6 +26,9 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
 - `notify/` — `Notifier` プロトコル。`line.py` (Messaging API)、`fcm.py` (HTTP v1)
 - `storage.py` — 画像のローカル保存 + 任意で S3 (署名付き URL)
 - `config.py` — Pydantic Settings。設定は必ずここに追加し、`.env.example` も更新する
+- `deploy/cloudflare/` — 公開版の PWA (Cloudflare Workers) の `_headers`・`wrangler.jsonc` と、公開用のフォルダを作る
+  `build-site.sh`。`main` で `.github/workflows/deploy-pwa.yml` が公開し直す (secret がなければ飛ばす)。
+  公開版の確認は `scripts/check_pwa.py`。アカウントに紐づく URL を Actions のログに出さない
 - `training/` — ultralytics での学習と ONNX エクスポート (PC 用。ラズパイ側から import しない)。
   `video_tiles.py` は固定カメラの動画からタイルの学習データを作る・評価する
 
