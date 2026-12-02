@@ -1,4 +1,5 @@
-// 画面に出す文字列を作る (どこで見張っているか・検出の結果・「詳しく」・通知・鳴らし続ける音・動画のまとめ・表示名)。
+// 画面に出す文字列を作る (どこで見張っているか・使っている AI・検出の結果・「詳しく」・通知・鳴らし続ける音・
+// 動画のまとめ・表示名)。
 // 読み込んだだけでは、画面の部品に触らない (Node のテストで読み込めるように)。
 
 // 画面に出すときの名前。クラス名 (通知の判定に使う) はそのままにして、表示だけ変える。
@@ -147,7 +148,30 @@ export const TOKEN_WRONG_TEXT = "トークンが違います (設定を確認)";
 
 // モデルがないとき。一般向けの文を状態の欄に、開発者向けの文 (置き方) を「詳しく」に出す
 export const MODEL_MISSING_TEXT = "見張るための AI が見つかりません。設置した人に連絡してください";
-export const MODEL_MISSING_NOTE = "web-camera/vendor/ にモデルがありません (python scripts/prepare_web.py で置く)";
+export const MODEL_MISSING_NOTE =
+  "web-camera/vendor/ に ONNX Runtime Web かモデルがありません (python scripts/prepare_web.py で置く)";
+// サーバーが、一覧ファイルにない手元のモデルを使っているとき。このスマホに配るのに、トークンが要る (#40)
+export const MODEL_TOKEN_NOTE =
+  "サーバーのモデルは一覧ファイルにない手元のモデルなので、このスマホで使うにはアクセストークンが要ります";
+
+// ---------- 使っている AI (#43 の 2。#40 で、新しい版に切り替わったら表示も変わる) ----------
+
+const NBSP = "\u00a0";
+
+/**
+ * 状態の欄に出す「使っている AI」。info は、このスマホの中で検出するときは vendor/model.json、
+ * サーバーで検出するときは /api/health の model。一覧ファイルの版は、表示名 (用途で表した名前) と版を出す。
+ * 一覧ファイルにない手元のモデルは「手元で用意した AI」と出す (ファイル名・パスは出さない)。
+ * 分からない (以前の model.json・以前のサーバー) ときは空 (行を出さない)。
+ */
+export function modelLineText(info) {
+  if (!info) return "";
+  if (info.source === "local") return "手元で用意した AI を使っています";
+  const name = info.label || info.name;
+  if (!name) return "";
+  // 狭い画面で 2 行になっても「(第 1 版)」の途中で切れないように、版の中は改行しない空白にする
+  return Number.isInteger(info.version) ? `使っている AI: ${name} (第${NBSP}${info.version}${NBSP}版)` : `使っている AI: ${name}`;
+}
 
 /** 設定の「見張る場所」で「サーバー」を選んでいても、このスマホの中で見張るときの説明。 */
 export function placeHintText(place) {
@@ -237,9 +261,33 @@ export function modelText(info) {
 }
 
 /**
+ * 「詳しく」の「モデルの確認」(新しい版を最後に確かめた結果。#40)。kind:
+ *   latest      確かめた。新しい版はない
+ *   preparing   新しい版 (info) を見つけ、裏で準備している (今の版で検出を続ける)
+ *   ready       新しい版を準備した。次の検出から使う
+ *   switched    新しい版に切り替えた
+ *   failed      新しい版を読み込めなかった。今の版で続ける (error)
+ *   unreachable model.json を取り直せなかった。今の版で続ける (error)
+ *   server      サーバーのモデルを確かめた (サーバーで検出しているとき)
+ */
+export function modelCheckText(kind, { now = new Date(), info = null, error = "" } = {}) {
+  const t = now.toLocaleTimeString();
+  const which = modelText(info) ?? "名前なし";
+  if (kind === "preparing") return `${t} に新しい版 (${which}) を見つけ、準備しています`;
+  if (kind === "ready") return `${t} に新しい版 (${which}) を準備しました。次の検出から使います`;
+  if (kind === "switched") return `${t} に新しい版 (${which}) に切り替えました`;
+  if (kind === "failed") return `${t} に新しい版を読み込めませんでした。今の版で続けます (${error})`;
+  if (kind === "unreachable") return `${t} に確かめられませんでした。今の版で続けます (${error})`;
+  if (kind === "server") return `${t} にサーバーのモデルを確認`;
+  return `${t} に確認 (新しい版はありません)`;
+}
+
+/**
  * 「詳しく」に出す行 ([見出し, 値] の配列)。分からない項目は出さない。
  * d.place: 見張る場所、d.transport: サーバーとの通信 ("ws" / "http")、d.server: サーバーを確かめた結果、
- * d.frame: サーバーにつないだカメラの最後のコマ (frameText)、d.model: vendor/model.json、d.loading: AI の準備の途中の段階、d.result: 最後の結果 (elapsedMs は往復の時間)、
+ * d.frame: サーバーにつないだカメラの最後のコマ (frameText)、d.model: このスマホの中で使うモデル (vendor/model.json)、
+ * d.serverModel: サーバーのモデル (/api/health の model)、d.modelCheck: 新しい版を最後に確かめた結果、
+ * d.loading: AI の準備の途中の段階、d.result: 最後の結果 (elapsedMs は往復の時間)、
  * d.error: 最後のエラー、d.note: 開発者向けの案内
  */
 export function detailRows(d) {
@@ -249,8 +297,13 @@ export function detailRows(d) {
   add("映像", videoText(d.place));
   add("サーバー", d.server);
   if (d.place === "relay") add("コマ", frameText(d.frame));
-  if (d.place === "server") add("通信", d.transport === "http" ? "HTTP (POST)" : "WebSocket");
-  else add("モデル", d.model && modelText(d.model)); // サーバーのモデルは、まだ出せない
+  if (d.place === "server") {
+    add("通信", d.transport === "http" ? "HTTP (POST)" : "WebSocket");
+    add("モデル", d.serverModel && modelText(d.serverModel)); // /api/health には SHA-256 がない
+  } else {
+    add("モデル", d.model && modelText(d.model));
+  }
+  add("モデルの確認", d.modelCheck);
   add("準備", d.loading);
   const r = d.result;
   if (r) {
