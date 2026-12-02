@@ -1,0 +1,13 @@
+// 公開版の PWA を Cloudflare Workers の静的アセットとして公開する設定 (docs/deploy-cloudflare.md)。
+// build-site.sh が、公開用のフォルダ (site/) と同じ場所にこのファイルを置く。そこで wrangler deploy を実行する。
+{
+  "name": "poop-camera",
+  "compatibility_date": "2026-11-13",
+  "assets": {
+    "directory": "./site",
+    // 見つからないパスは 404 にする (api/health が 404 → PWA が「サーバーなし」と判断する)
+    "not_found_handling": "none"
+  },
+  "workers_dev": true,
+  "preview_urls": false
+}

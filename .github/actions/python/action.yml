@@ -1,4 +1,4 @@
-# このリポジトリの Python の準備。CI (ci.yml) と、あとで作る公開のワークフロー (#41) で共通に使う。
+# このリポジトリの Python の準備。CI (ci.yml) と公開のワークフロー (deploy-pwa.yml) で共通に使う。
 # Python の版は、ラズパイ (Raspberry Pi OS Bookworm) の標準に合わせて 3.11。
 name: Python の準備
 description: Python 3.11 を用意し、pip で依存を入れる (pip のキャッシュあり)

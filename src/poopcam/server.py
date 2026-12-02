@@ -82,7 +82,7 @@ RELAY_CHECK_SEC = 5.0
 # 配るコマは、ブラウザにも途中 (Cloudflare) にも残さない
 FRAME_CACHE_CONTROL = "no-store"
 # PWA の静的ファイルに付けるヘッダー。
-# Cloudflare の公開版 (docs/deploy-cloudflare.md の _headers) とそろえる
+# Cloudflare の公開版 (deploy/cloudflare/_headers) とそろえる (tests/test_deploy_cloudflare.py)
 PWA_HEADERS = {
     # COOP / COEP で crossOriginIsolated にすると、ONNX Runtime Web (WebAssembly) が
     # 複数スレッドで動く。PWA は外部のリソースを読まない (ONNX Runtime Web とモデルは

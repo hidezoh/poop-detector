@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  alertText, backendName, boxLabel, displayLabel, fileVideoStateText, finishText, formatTime,
-  imageResultText, isVideoFile, metricsText, targetsText, tileText,
+  alertText, backendName, boxLabel, displayLabel, fileVideoStateText, finishText, formatTime, foundText,
+  imageResultText, isVideoFile, metricsText, silencedText, stopAlarmText, targetsText, tileText,
 } from "../../web-camera/format.js";
 
 test("formatTime: 分:秒 (秒は 2 桁、負や数でないものは 0:00)", () => {
@@ -72,4 +72,24 @@ test("imageResultText・targetsText", () => {
   assert.equal(targetsText({ target_classes: ["Poop"] }), "検出対象: Poop");
   assert.equal(targetsText({ names: ["Home", "Poop"] }), "検出対象: Home, Poop"); // 対象がなければ、全部の名前
   assert.equal(targetsText({ target_classes: [], names: [] }), "検出対象: すべて");
+});
+
+test("foundText: 鳴らし始めたときの文 (カメラは時刻、選んだ動画は再生位置)", () => {
+  const now = new Date(2026, 11, 2, 9, 5, 7);
+  assert.equal(foundText(["Poop"], { fileVideo: false, now }), `🔔 ${now.toLocaleTimeString()} に見つけました: 💩`);
+  assert.equal(foundText(["Poop", "dog"], { fileVideo: true, videoTime: 72.4 }), "🔔 動画の 1:12 で見つけました: 💩, dog");
+});
+
+test("stopAlarmText: 止めるボタンの文字 (「鳴らさない」ではバイブと画面の表示だけ)", () => {
+  assert.equal(stopAlarmText("zundamon"), "🔕 音を止める");
+  assert.equal(stopAlarmText("siren"), "🔕 音を止める");
+  assert.equal(stopAlarmText("off"), "🔕 知らせを止める");
+});
+
+test("silencedText: 止めたあとの文 (同じフンが見えている間は鳴らさない)", () => {
+  const now = new Date(2026, 11, 2, 9, 5, 7);
+  assert.equal(silencedText({ fileVideo: false, now }),
+    `🔕 ${now.toLocaleTimeString()} に止めました。同じフンが見えている間は、もう鳴らしません`);
+  assert.equal(silencedText({ fileVideo: true, videoTime: 5 }),
+    "🔕 動画の 0:05 で止めました。同じフンが見えている間は、もう鳴らしません");
 });

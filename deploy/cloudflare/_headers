@@ -1,0 +1,10 @@
+# 公開版の PWA (Cloudflare Workers の静的アセット) に付けるヘッダー。
+# build-site.sh が公開用のフォルダの直下に置く。サーバー (poopcam-server) の PWA_HEADERS とそろえる
+# (tests/test_deploy_cloudflare.py で確かめる。Cache-Control は Cloudflare の既定に任せる)。
+# COOP / COEP で crossOriginIsolated にすると、ONNX Runtime Web (WebAssembly) が複数スレッドで動く。
+# このページは外部のリソースを読まない (ONNX Runtime Web とモデルは vendor/ に置いている) ので影響しない。
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
