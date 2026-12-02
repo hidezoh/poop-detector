@@ -1,6 +1,7 @@
 """training/strip_onnx_metadata.py のテスト。
 
 小さな ONNX を作って確かめる (ultralytics は使わない)。
+同梱の poop.onnx に、パスがないことも確かめる。
 """
 
 import os
@@ -233,3 +234,13 @@ def test_a_new_output_follows_the_umask(tmp_path):
     finally:
         os.umask(umask)
     assert out.stat().st_mode & 0o777 == 0o644
+
+
+def test_the_bundled_model_has_no_local_paths():
+    # 同梱の poop.onnx (公開リポジトリに入っている) に、学習した環境のパスが戻らないようにする (#25)
+    path = Path(__file__).resolve().parents[1] / "src" / "poopcam" / "models" / "poop.onnx"
+    model = onnx.load(str(path))
+    assert leftovers(model) == []
+    props = {p.key: p.value for p in model.metadata_props}
+    assert props["description"] == "Ultralytics best model trained on data.resolved.yaml"
+    assert props["names"] == "{0: 'Home', 1: 'Poop'}"      # detector.py が読むクラス名は残す

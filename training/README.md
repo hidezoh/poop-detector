@@ -199,6 +199,9 @@ ONNX には、学習したときのファイルの場所 (`/Users/<ユーザー�
 python training/strip_onnx_metadata.py src/poopcam/models/poop.onnx -o dist/poop.onnx
 ```
 
+リポジトリに入っている `src/poopcam/models/poop.onnx` を差し替えるときも、`--in-place` で消してからコミットします
+(`tests/test_strip_onnx_metadata.py` が、同梱のモデルにパスがないことを確かめます)。
+
 家の中の映像から作った学習データや、`training/runs/` の中の画像は、公開しません。
 手順 (Release に置く、モデルカードの雛形、ライセンス) は [docs/publish-model.md](../docs/publish-model.md) です。
 
