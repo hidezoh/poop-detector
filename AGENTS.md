@@ -15,6 +15,7 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
   変えたら `python tests/web/make_parity_fixture.py` で固定データを作り直して `node --test tests/web/detector.test.mjs`
 - `web-camera/settings.js`・`format.js`・`geometry.js` — `app.js` から切り出した、状態を持たない部分 (設定・表示の文字列・
   画像の大きさと枠の位置の計算)。画面の部品に触らず、`tests/web/` でテストする。開始・停止・検出のループは `app.js` に置く
+- `web-camera/alarm.js` — 検出したときの音を、見えている間鳴らし続ける・止める判定 (画面の部品に触らない。時計を差し替えてテストする)
 - `scripts/prepare_web.py` — `web-camera/vendor/` (ONNX Runtime Web + モデル、Git 管理外) を作る
 - `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / RTSP (IP カメラ。URL のパスワードは `SecretStr`、ログは `mask_url`) / 画像ファイル / 録画 (`--video`。判定は動画の時刻で数える)
 - `detector.py` — YOLOv8 ONNX 推論 (前処理 letterbox、後処理 + numpy NMS)。`TiledDetector` が範囲の切り出しとタイル分割をかぶせる
@@ -47,7 +48,7 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
 uv venv && uv pip install -e ".[dev]"   # または python -m venv .venv && pip install -e ".[dev]"
 pytest                                  # テスト
 ruff check .                            # lint
-node --test tests/web/*.test.mjs       # ブラウザ内検出の後処理・タイル分割、検出したときの音
+node --test tests/web/*.test.mjs       # ブラウザ内検出の後処理・タイル分割、検出したときの音と鳴らし続ける判定
 poopcam --image x.jpg --once --dry-run  # モデルを置いた状態での動作確認
 poopcam-server --dry-run                # スマホモードのサーバー (http://localhost:8000)
 ```
