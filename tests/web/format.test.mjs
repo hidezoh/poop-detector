@@ -5,7 +5,7 @@ import test from "node:test";
 
 import {
   alertText, backendName, boxLabel, displayLabel, fileVideoStateText, finishText, formatTime,
-  imageResultText, isVideoFile, metricsText, targetsText,
+  imageResultText, isVideoFile, metricsText, targetsText, tileText,
 } from "../../web-camera/format.js";
 
 test("formatTime: 分:秒 (秒は 2 桁、負や数でないものは 0:00)", () => {
@@ -33,10 +33,18 @@ test("backendName: webgpu だけ WebGPU、ほかは WebAssembly", () => {
   assert.deepEqual(["webgpu", "wasm", undefined].map(backendName), ["WebGPU", "WebAssembly", "WebAssembly"]);
 });
 
-test("metricsText: ブラウザ内は実行環境 (タイルが 2 枚以上なら枚数)、サーバーは往復の時間", () => {
+test("tileText: タイルの分け方 (分けていなければ空)", () => {
+  assert.equal(tileText({ cols: 4, rows: 2, full: true }), "タイル 4x2 + 全体");
+  assert.equal(tileText({ cols: 3, rows: 2, full: false }), "タイル 3x2");
+  assert.equal(tileText({ cols: 1, rows: 1, full: false }), "");
+  assert.equal(tileText(undefined), "");
+});
+
+test("metricsText: ブラウザ内は実行環境とタイルの分け方、サーバーは往復の時間", () => {
   const det = { detections: [{}], inference_ms: 33 };
-  assert.equal(metricsText({ ...det, local: true, backend: "WebGPU", tiles: 1 }), "検出 1 件 / 推論 33 ms (WebGPU)");
-  assert.equal(metricsText({ ...det, local: true, backend: "WebGPU", tiles: 8 }), "検出 1 件 / 推論 33 ms (WebGPU、タイル 8)");
+  const local = { ...det, local: true, backend: "WebGPU" };
+  assert.equal(metricsText({ ...local, grid: { cols: 1, rows: 1, full: false } }), "検出 1 件 / 推論 33 ms (WebGPU、分割なし)");
+  assert.equal(metricsText({ ...local, grid: { cols: 4, rows: 2, full: true } }), "検出 1 件 / 推論 33 ms (WebGPU、タイル 4x2 + 全体)");
   assert.equal(metricsText({ ...det, local: false }, 281.6), "検出 1 件 / 推論 33 ms / 往復 282 ms");
 });
 

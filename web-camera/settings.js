@@ -5,16 +5,21 @@ import { ALERT_SOUNDS } from "./sounds.js";
 
 export const STORAGE_KEY = "poop-camera-settings";
 export const DEFAULTS = {
-  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", tiles: "1x1", maxSide: "auto",
+  cameraId: "phone", interval: 3, transport: "ws", backend: "auto", tiles: "4x2", maxSide: "auto",
   facing: "environment", sound: "zundamon", token: "",
 };
 // 「送信画像の長辺」で選べる大きさ (ほかは「自動」)
 export const MAX_SIDES = [640, 1280, 1920, 3840];
-// ブラウザ内検出のタイル分割で選べる「列x行」(ほかは分けない)。サーバーの DETECT_TILE_COLS / ROWS と同じ意味
-export const TILE_LAYOUTS = ["1x1", "2x2", "3x2", "4x2", "4x3"];
+// ブラウザ内検出のタイル分割で選べる「列x行」と「なし」。サーバーの DETECT_TILE_COLS / ROWS と同じ意味。
+// 分けるときは、画像全体も 1 回見る (サーバーの DETECT_TILE_FULL=true と同じ)。
+// 既定の 4x2 は、天井カメラの映像 (4K・縮めた録画・画面写真) で小さなフンが見つかる分け方。
+// 「なし」は以前 "1x1" だった。以前の既定のまま保存された "1x1" は、選び直したのか区別できないので、
+// 今の既定 (4x2) にする
+export const TILE_LAYOUTS = ["none", "2x2", "3x2", "4x2", "4x3"];
+const TILE_OVERLAP = 0.2; // サーバーの既定 (DETECT_TILE_OVERLAP=0.2) と同じ
 
 export const parseSound = (v) => (ALERT_SOUNDS.includes(v) ? v : DEFAULTS.sound);
-export const parseTiles = (v) => (TILE_LAYOUTS.includes(v) ? v : "1x1");
+export const parseTiles = (v) => (TILE_LAYOUTS.includes(v) ? v : DEFAULTS.tiles);
 
 /** 「送信画像の長辺」の値 (数か文字列) を、選べる大きさの数か "auto" にする。 */
 export function parseMaxSide(v) {
@@ -22,10 +27,11 @@ export function parseMaxSide(v) {
   return MAX_SIDES.includes(n) ? n : "auto";
 }
 
-/** ブラウザ内検出に渡すタイルの数。重なりはサーバーの既定 (DETECT_TILE_OVERLAP=0.2) と同じ。 */
+/** ブラウザ内検出に渡すタイルの分け方。分けるときは、画像全体も 1 回見る (full)。 */
 export function tileOptions(tiles) {
+  if (tiles === "none") return { cols: 1, rows: 1, overlap: TILE_OVERLAP, full: false };
   const [cols, rows] = tiles.split("x").map(Number);
-  return { cols, rows, overlap: 0.2 };
+  return { cols, rows, overlap: TILE_OVERLAP, full: true };
 }
 
 /**

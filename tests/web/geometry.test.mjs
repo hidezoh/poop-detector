@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { tileWindows } from "../../web-camera/detector.js";
 import {
   MIN_SIDE, UPLOAD_LIMIT_BYTES, boxToScreen, captureLongSide, labelPosition, nextCaptureSide,
-  overlayTransform, scaledSize,
+  overlayTransform, scaledSize, tileSeams,
 } from "../../web-camera/geometry.js";
 
 test("captureLongSide: 自動なら、ファイルは元の大きさ (4K まで)、カメラは 960", () => {
@@ -60,4 +61,17 @@ test("ラベルの位置が、変更前のブラウザで描かれた位置と�
   // 画面写真を選んだとき、変更前の app.js は、枠の左上 (794.1, 538.6) に対して、
   // ラベルを (794.1, 516.6)、幅 65.5 で描いた (文字の幅は 55.5。画面の幅は 1280)
   assert.deepEqual(labelPosition(794.1, 538.6, 55.5, 1280), { x: 794.1, y: 516.6, w: 65.5 });
+});
+
+test("tileSeams: 隣り合うタイルが重なる帯 (列の境目は縦、行の境目は横)", () => {
+  // 4K を 4x2 に分けたとき: タイルの幅は約 1129、高さは 1200 で、2 割ずつ重なる
+  const seams = tileSeams(tileWindows(3840, 2160, 4, 2, 0.2), 4, 3840, 2160);
+  assert.deepEqual(seams, [
+    { vertical: true, box: [904, 0, 1129, 2160] },
+    { vertical: true, box: [1807, 0, 2033, 2160] },
+    { vertical: true, box: [2711, 0, 2936, 2160] },
+    { vertical: false, box: [0, 960, 3840, 1200] },
+  ]);
+  assert.deepEqual(tileSeams([[0, 0, 1280, 720]], 1, 1280, 720), []); // 分けなければ帯はない
+  assert.equal(tileSeams(tileWindows(1280, 720, 1, 3), 1, 1280, 720).every((s) => !s.vertical), true);
 });
