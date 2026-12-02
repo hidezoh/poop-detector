@@ -309,7 +309,8 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
             raise HTTPException(status.HTTP_404_NOT_FOUND,
                                 "サーバーにつないだカメラがありません (RTSP_URL が未設定)")
         try:
-            # 4K のコマを JPEG にするのに 10〜30 ms ほどかかる。イベントループを止めないようスレッドで
+            # 4K のコマを JPEG にするのに 10〜30 ms ほどかかる。イベントループを止めないよう
+            # スレッドで
             f = await asyncio.to_thread(relay.frame)
         except FrameUnavailable as e:
             return JSONResponse({"detail": e.message, "reason": e.reason},
