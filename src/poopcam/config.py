@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     frame_width: int = 1280
     frame_height: int = 720
     # IP カメラ (Tapo など) の RTSP URL。rtsp://ユーザー:パスワード@IP:554/stream1 の形で、
-    # パスワードが入るので SecretStr にして、ログや repr に出さない
+    # パスワードが入るので SecretStr にして、ログや repr に出さない。
+    # 設定すると、poopcam-server も、PWA が映像を見ている間だけ読んで配る (GET /api/frame)
     rtsp_url: SecretStr | None = None
 
     # ---- 検出 ----
@@ -76,6 +77,9 @@ class Settings(BaseSettings):
     server_api_token: SecretStr | None = None
     max_upload_bytes: int = 5 * 1024 * 1024
     web_camera_dir: Path = Path("web-camera")
+    # サーバーにつないだカメラ (RTSP_URL) のコマを、PWA に JPEG で配るときの画質 (1〜100)。
+    # 下げると通信量が減る。既定は PWA がサーバーに送るときの画質 (0.85) と同じ
+    frame_jpeg_quality: int = Field(85, ge=1, le=100)
 
     log_level: str = "INFO"
 

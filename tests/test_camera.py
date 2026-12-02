@@ -268,6 +268,39 @@ def test_close_wakes_up_a_waiting_read():
     assert time.monotonic() - started < 2
 
 
+def test_peek_is_none_before_the_first_frame():
+    cam, _ = make([FakeCapture([])])
+    assert cam.peek() is None
+
+
+def test_peek_does_not_consume_the_frame():
+    # 配るとき (/api/frame) は、何人に配っても同じコマを返す。
+    # read() の「同じコマを 2 度返さない」とは別
+    cam, _ = make([FakeCapture([(True, frame(1)), (True, frame(2))])])
+    cam.step()
+    first = cam.peek()
+    assert first is not None and first.seq == 1 and int(first.frame[0, 0, 0]) == 1
+    assert cam.peek().seq == 1                           # 何度見ても同じコマ
+    assert int(cam.read()[0, 0, 0]) == 1                 # 見ても、read() の分は残っている
+    assert cam.peek().seq == 1                           # read() のあとも見られる
+    cam.step()
+    assert cam.peek().seq == 2 and int(cam.peek().frame[0, 0, 0]) == 2
+
+
+def test_peek_returns_a_read_only_frame_with_the_capture_time():
+    clock = Clock()
+    cam, _ = make([FakeCapture([(True, frame(1))])], clock=clock)
+    clock.t = 4.5
+    cam.step()
+    snap = cam.peek()
+    assert snap.captured_at == 4.5
+    with pytest.raises(ValueError):
+        snap.frame[0, 0, 0] = 99                         # コピーしない代わりに、書き換えさせない
+    got = cam.read()
+    got[:] = 99                                          # read() が返すのはコピーで、書き換えられる
+    assert int(cam.peek().frame[0, 0, 0]) == 1
+
+
 class BlockingCapture(EndlessCapture):
     """read() が、release_read が set されるまで返らないカメラ (応答しなくなった RTSP)。"""
 

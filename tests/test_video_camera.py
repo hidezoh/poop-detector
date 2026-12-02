@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
-from poopcam.camera import VideoFileCamera
+from poopcam.camera import LoopingVideoCapture, VideoFileCamera
 from poopcam.config import Settings
 from poopcam.detector import Detection
 from poopcam.main import run
@@ -122,3 +122,53 @@ def test_cli_image_and_video_cannot_be_used_together(tmp_path):
 
     with pytest.raises(SystemExit):
         m.cli(["--image", "a.jpg", "--video", "b.mp4"])
+
+
+class FakeTime:
+    """LoopingVideoCapture の時計と sleep。sleep した分だけ時計が進む。"""
+
+    def __init__(self):
+        self.t = 0.0
+        self.slept = 0.0
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, sec):
+        self.slept += sec
+        self.t += sec
+
+
+def brightness(frame) -> float:
+    return float(frame[:20, :20].mean())
+
+
+def test_looping_capture_paces_by_fps_and_starts_over(tmp_path):
+    t = FakeTime()
+    cap = LoopingVideoCapture(str(make_video(tmp_path / "v.mp4", seconds=2.0)),
+                              clock=t.clock, sleep=t.sleep)
+    assert cap.isOpened()
+    frames = [cap.read() for _ in range(2 * FPS + 1)]
+    assert all(ok and f is not None for ok, f in frames)
+    # 1 コマごとに 1/fps 秒待つ (最初は待たない)。21 コマで 2 秒
+    assert t.slept == pytest.approx(2 * FPS / FPS)
+    assert brightness(frames[-2][1]) > 80                # 最後のコマ
+    assert brightness(frames[-1][1]) < 10                # 終わったら最初のコマに戻る
+    cap.release()
+
+
+def test_looping_capture_does_not_wait_when_reading_is_slow(tmp_path):
+    t = FakeTime()
+    cap = LoopingVideoCapture(str(make_video(tmp_path / "v.mp4", seconds=1.0)),
+                              clock=t.clock, sleep=t.sleep)
+    cap.read()
+    t.t += 1.0                                           # 読む側が遅れたら
+    cap.read()
+    assert t.slept == 0                                  # 待たずに次のコマを返す
+    cap.release()
+
+
+def test_looping_capture_of_a_missing_file_is_not_opened(tmp_path):
+    cap = LoopingVideoCapture(str(tmp_path / "none.mp4"))
+    assert not cap.isOpened()
+    cap.release()
