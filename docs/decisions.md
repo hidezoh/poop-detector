@@ -38,6 +38,14 @@
 18. **`web-camera/app.js` は、状態を持たない部分だけを切り出し、開始・停止・検出のループには触らない** (2026-12-02)。設定 (`settings.js`)・表示の文字列 (`format.js`)・画像の大きさと枠の位置の計算 (`geometry.js`) を、画面の部品に触らない形で外に出し、Node でテストする (`tests/web/`)。`app.js` は 795 行から 704 行になった。ループの部分は、変更 17 回のうち 8 回が競合などの不具合の修正で、自動テストがないため、触らなかった。切り出すたびに、ブラウザで 8 つの場面 (設定・画面写真・4K の録画・カメラ・遅い応答 2 つ・サーバーなし・動画の途中で送信方法を変える) を、変更の前と後で流して比べた (枠とラベルを描いた位置も比べた)。ループを整理するかは、この場面を自動テストにしてから決める。
 19. **CI (GitHub Actions、`.github/workflows/ci.yml`) は、PR ごとと `main` への push で、`ruff check .`・`pytest` (Python 3.11)・`node --test tests/web/*.test.mjs` (Node 22) を動かす** (2026-12-02、#21)。**スキップしたテストがあれば、CI を失敗にする。** はじめから、`onnx` がないとき (`tests/test_strip_onnx_metadata.py`) と、OpenCV が mp4 を書き出せないとき (動画を使うテスト) に飛ばすテストがあり、CI の環境が変わっても黙って通ってしまうため。`onnx` は、公開するモデルからパスを消す処理 (公開リポジトリで大事) のテストに要るので、`dev` の依存に足した (`training` の依存は PyTorch まで入って重いので、`onnx` だけ)。Ubuntu の `opencv-python-headless` は mp4 を書き出せるので、動画のテストも CI で動く。Python と Node の準備は `.github/actions/python`・`.github/actions/node` にまとめ、版はそこだけに書く。公開のワークフロー (#41) も同じものを使う。使う Actions はコミットの SHA で固定し、出たばかりの版 (公開から 2 週間たっていないもの) は使わない。
 
+### モデルの配布
+
+20. **「最新のモデル」は、リポジトリの一覧ファイル `models/latest.json` を PR で更新して決める** (2026-12-02、#38)。Releases に新しい版を出しただけでは、まだ配らない。ハッシュをリポジトリに固定する今の方針 (5・11) をそのまま使え、Release を出したあとに試してから配り始められ、更新が PR になるので Codex のレビューも通るため。見送った案: Releases の一番新しい版を、自動で最新とする (Release を作った瞬間に全員へ配られ、ハッシュは GitHub の API が返す値を信じることになる)。書式は [publish-model.md](publish-model.md) の「一覧ファイル」。
+    - 読む処理は `poopcam.model_manifest` にまとめ、公開版の PWA (`scripts/prepare_web.py`)・サーバー版のモデルの更新 (#39)・ブラウザ版のモデルの切り替え (#40)・公開版の自動公開 (#41) が同じものを使う。知らない書式の版 (`schema`)・このリポジトリの Releases 以外を指す `url` (`..` や `%` を含むものも)・100MB を超えるモデルは断り、今のモデルを使い続ける。
+    - サーバー版が取りに行く URL は `https://raw.githubusercontent.com/hidezoh/poopcam/main/models/latest.json` 。GitHub の API を使わないので、回数制限を気にしなくてよい。数分キャッシュされるので、`main` に入ってから配られるまで少し遅れる。
+    - 一覧ファイルにクラス名 (`names`) も書く。ONNX を開かなくても分かり、`prepare_web.py` を `onnxruntime` なしで動かせるため (GitHub Actions で公開するとき、#41)。`onnxruntime` があれば、ONNX のメタデータと同じかも確かめる (`names` の書き間違いで、別のクラスを知らせないため)。
+    - `vendor/model.json` に、名前・版・表示名 (`label`)・SHA-256 も書き出す。ブラウザが版を見分け (#40)、画面にモデルの表示名を出す (#43) ため。`--model` で手元のモデルを置いたときは `source` を `local` にし、名前・版・表示名は書かない (ファイルのパスも書かない)。
+
 ## 計測の記録
 
 ### ブラウザ内検出・同梱モデル (2026-11-29〜30)

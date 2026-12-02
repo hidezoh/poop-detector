@@ -3,6 +3,9 @@
 自分で学習したモデル (`.onnx`) を、他の人が使えるように公開するときの手順と、モデルカードの雛形です。
 **この手順は、公開の準備までです。実際に公開する (Release を作る) 前に、必ず自分で内容を確かめてください。**
 
+公開したモデルのうち、どの版を「最新」として配るかは、リポジトリの一覧ファイル [`models/latest.json`](../models/latest.json)
+で決めます (下の「一覧ファイル」)。**Release を作っただけでは、まだ配られません。** 試したあとに、一覧ファイルを PR で更新します。
+
 ## 公開してよいものと、いけないもの
 
 | 公開してよい | 公開しない |
@@ -50,10 +53,11 @@ python training/strip_onnx_metadata.py src/poopcam/models/poop-overhead.onnx -o 
 grep -a -c "/Users/\|/home/" dist/poop-overhead.onnx    # 0 になること
 ```
 
-### 3. ハッシュを控える
+### 3. ハッシュと大きさを控える
 
 ```bash
 shasum -a 256 dist/poop-overhead.onnx
+wc -c < dist/poop-overhead.onnx    # バイト数 (一覧ファイルの size)
 ```
 
 ### 4. モデルカードを書く
@@ -64,6 +68,7 @@ shasum -a 256 dist/poop-overhead.onnx
 ### 5. GitHub の Releases に置く
 
 ファイルは約 12MB あります。Git のリポジトリに入れると、履歴が増え続けて、あとから消せません。Releases に置きます。
+タグは `<name>-v<version>`、ファイル名は `<name>.onnx` にします (一覧ファイルのテストが、この形を確かめます)。
 
 ```bash
 gh release create poop-overhead-v1 dist/poop-overhead.onnx \
@@ -73,12 +78,75 @@ gh release create poop-overhead-v1 dist/poop-overhead.onnx \
 **これが、実際の公開です。** 実行する前に、`dist/poop-overhead.onnx` と `dist/poop-overhead.md` の中身を、もう一度確かめてください。
 公開したあとの削除や差し替えは、すでにダウンロードされたものには効きません。
 
-### 6. 使う側の手順を、README に足す
+### 6. 試す
+
+Release に置いたファイルを、配る前に試します。手元の一覧ファイルの写しを新しい版に書き換え、`--manifest` で渡します
+(`url` は、このリポジトリの Releases しか指せません)。
 
 ```bash
-curl -L -o src/poopcam/models/poop-overhead.onnx <Release のファイルの URL>
-shasum -a 256 src/poopcam/models/poop-overhead.onnx    # モデルカードのハッシュと同じこと
+cp models/latest.json dist/next.json    # name・version・label・url・sha256・size・names などを新しい版に書き換える
+python scripts/prepare_web.py --manifest dist/next.json   # Release から取得し、SHA-256・大きさ・クラス名を確かめる
+poopcam-server --dry-run    # PWA の「このブラウザの中で検出」で、フンの写真・録画に枠が付くこと
 ```
+
+サーバーで検出するときは、同じファイルを `MODEL_PATH` に置いて確かめます (README の「1. モデルを用意する」)。
+
+### 7. 一覧ファイルを PR で更新する (配り始める)
+
+`models/latest.json` を新しい版に書き換えて、PR を出します。PR がマージされて `main` に入った時点で、「最新」が変わります
+(サーバー版が一覧ファイルを取りに行く URL は `https://raw.githubusercontent.com/hidezoh/poopcam/main/models/latest.json` 。
+数分キャッシュされるので、少し遅れて配られます)。同じ PR で、README の「1. モデルを用意する」の例も新しい版にします。
+
+- `pytest` が、一覧ファイルの書式 (必須の項目、`sha256` が 64 桁の 16 進、`url` がこのリポジトリの Releases か) を確かめます。
+- 前の版に戻すときも、一覧ファイルを前の版に戻す PR を出します。
+
+## 一覧ファイル (`models/latest.json`)
+
+「最新のモデル」を決めるファイルです。`scripts/prepare_web.py` (公開版の PWA の `vendor/`) が読みます。
+サーバー版のモデルの更新・ブラウザ版のモデルの切り替え・公開版の自動公開も、このファイルを読む予定です
+(読む処理は `poopcam.model_manifest`)。
+
+```json
+{
+  "schema": 1,
+  "name": "poop-overhead",
+  "version": 1,
+  "label": "高い所に置いたカメラ向け",
+  "url": "https://github.com/hidezoh/poopcam/releases/download/poop-overhead-v1/poop-overhead.onnx",
+  "sha256": "1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5",
+  "size": 12774171,
+  "names": ["Home", "Poop"],
+  "target_classes": ["Poop"],
+  "recommended": { "tiles": "4x2" }
+}
+```
+
+| 項目 | 内容 |
+|---|---|
+| `schema` | 書式の版 (今は 1)。読む側は、知らない版の一覧ファイルでは切り替えず、今のモデルを使い続ける。読み方が変わるときだけ上げる (項目を足すだけなら上げない。読む側は、知らない項目を無視する) |
+| `name` | モデルの名前。英小文字・数字・ハイフンだけ (ファイル名にも使うため)。カメラのメーカー名・商品名を入れない |
+| `version` | 版 (1 からの整数) |
+| `label` | 画面に出す日本語の表示名。用途で表し、カメラのメーカー名・商品名を入れない |
+| `url` | このリポジトリの Releases のファイル (`https://github.com/hidezoh/poopcam/releases/download/` の下の `.onnx`)。ほかの場所を指していたら、読む側で断る |
+| `sha256` | SHA-256 (64 桁の 16 進、小文字)。取得したら必ず確かめる |
+| `size` | バイト数。上限は 100MB (ラズパイの SD カードと通信量のため) |
+| `names` | クラス名 (クラスの番号の順)。ONNX を開かなくても (`onnxruntime` がなくても) クラス名が分かる。`prepare_web.py` は、`onnxruntime` があれば ONNX のメタデータと同じかも確かめる |
+| `target_classes` | 知らせる対象にするクラス (`names` の中から) |
+| `recommended` | 勧める使い方 (任意)。`tiles` はタイルの分け方 (`4x2` の形か `none`)。カメラによって変わるので、使う側の設定は上書きせず、表示やログに出すだけにする |
+
+- 一覧ファイルに書くのは、Releases に公開したモデルだけです。家の映像から作った非公開のモデルは書きません。
+
+### `vendor/model.json` (ブラウザ内検出が読む)
+
+`scripts/prepare_web.py` が、一覧ファイルから書き出します。ブラウザは ONNX のメタデータを読めず、版も見分けられないためです。
+
+| 項目 | 一覧ファイルの版 | `--model` で手元のモデルを使ったとき |
+|---|---|---|
+| `names`・`target_classes` | クラス名と、知らせる対象 | ONNX から読んだクラス名と、`--target` (既定は `Poop`) |
+| `source` | `"release"` | `"local"` |
+| `name`・`version`・`label` | 一覧ファイルの値 | `null` (画面では「手元で用意した AI」のように出す。ファイル名・パスは書かない) |
+| `sha256` | 一覧ファイルの値 | 置いたファイルから計算した値 |
+| `recommended` | 一覧ファイルの値 (なければ `{}`) | `null` |
 
 ## モデルカードの雛形
 
