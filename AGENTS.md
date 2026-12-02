@@ -18,6 +18,8 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
 - `web-camera/settings.js`・`format.js`・`geometry.js` — `app.js` から切り出した、状態を持たない部分 (設定・表示の文字列・
   画像の大きさと枠の位置の計算)。画面の部品に触らず、`tests/web/` でテストする。開始・停止・検出のループは `app.js` に置く
 - `web-camera/alarm.js` — 検出したときの音を、見えている間鳴らし続ける・止める判定 (画面の部品に触らない。時計を差し替えてテストする)
+- `web-camera/relay.js` — 設定の「映像」が「サーバーにつないだカメラ」のとき、`api/cameras`・`api/frame` からコマを受け取る
+  (同じ番号のコマは検出しない。`fetch` を差し替えてテストする)
 - `scripts/prepare_web.py` — `web-camera/vendor/` (ONNX Runtime Web + モデル、Git 管理外) を作る
 - `models/latest.json` — 配る「最新のモデル」を決める一覧ファイル (PR で更新する)。読む処理は `model_manifest.py`、
   書式は `docs/publish-model.md`
