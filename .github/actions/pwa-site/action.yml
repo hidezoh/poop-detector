@@ -1,0 +1,30 @@
+# 公開版の PWA の、公開用のフォルダを作って確かめる (#41)。公開のワークフロー (deploy-pwa.yml) の
+# PR の確認と公開の両方で使い、確かめたものと公開するものを同じ手順で作る。手順は docs/deploy-cloudflare.md と同じ。
+# 先に actions/checkout でリポジトリを取り出しておく。
+name: 公開版の PWA の、公開用のフォルダ
+description: prepare_web.py で vendor/ を作り、build-site.sh で公開用のフォルダを作って、一覧ファイルの版かを確かめる
+inputs:
+  dir:
+    description: 作業フォルダ (<dir>/site と <dir>/wrangler.jsonc ができる。空か、まだないフォルダ)
+    required: true
+runs:
+  using: composite
+  steps:
+    # prepare_web.py は一覧ファイルの names でクラス名が分かるので、onnxruntime は要らない (requests だけ)
+    - uses: ./.github/actions/python
+      with:
+        install: requests
+    - uses: ./.github/actions/node
+    - name: vendor/ を作る (ONNX Runtime Web と、一覧ファイルのモデル。ハッシュを確かめて取得する)
+      shell: bash
+      run: python scripts/prepare_web.py
+    - name: 公開用のフォルダを作る
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: deploy/cloudflare/build-site.sh "$DIR"
+    - name: 公開用のフォルダが一覧ファイルの版かを確かめる
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: python scripts/check_pwa.py --dir "$DIR/site"

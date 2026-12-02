@@ -1,4 +1,4 @@
-# このリポジトリの Node の準備。CI (ci.yml) と、あとで作る公開のワークフロー (#41) で共通に使う。
+# このリポジトリの Node の準備。CI (ci.yml) と公開のワークフロー (deploy-pwa.yml) で共通に使う。
 # 版は、README の「開発」で確かめている Node 22 に合わせる。
 name: Node の準備
 description: Node 22 を用意する

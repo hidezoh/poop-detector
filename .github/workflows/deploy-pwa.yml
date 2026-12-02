@@ -1,0 +1,140 @@
+# 公開版の PWA (Cloudflare Workers の静的アセット) を公開し直す (#41)。手順は docs/deploy-cloudflare.md と同じ。
+# - PR: secret を使わずに、公開用のフォルダを作って確かめ、wrangler deploy --dry-run を通す。
+# - main への push (公開するものが変わったとき)・手動の実行 (workflow_dispatch): 同じ確認のあと公開し、
+#   公開版が一覧ファイル (models/latest.json) の版になったかを確かめる。
+#   Cloudflare の secret がまだないときは、公開を飛ばしてログに出す (ワークフローは失敗にしない)。
+# 公開リポジトリなので、Actions のログは誰でも読める。アカウントのサブドメインを含む URL は、ログに出さない。
+# 使う Actions は、コミットの SHA で固定する。
+name: 公開版の PWA
+
+on:
+  push:
+    branches: [main]
+    # 公開するもの (PWA・モデル・ヘッダー) と、それを作る手順が変わったとき
+    paths:
+      - models/latest.json
+      - web-camera/**
+      - deploy/cloudflare/**
+      - scripts/prepare_web.py
+      - scripts/check_pwa.py
+      - src/poopcam/model_manifest.py
+      - .github/actions/**
+      - .github/workflows/deploy-pwa.yml
+  pull_request:
+    paths:
+      - models/latest.json
+      - web-camera/**
+      - deploy/cloudflare/**
+      - scripts/prepare_web.py
+      - scripts/check_pwa.py
+      - src/poopcam/model_manifest.py
+      - .github/actions/**
+      - .github/workflows/deploy-pwa.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同じ PR に続けて push したら、前の実行を止める。main では止めずに順に動かす
+# (待っている実行は、いちばん新しいものだけが残る。公開の途中で止めない)
+concurrency:
+  group: deploy-pwa-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # bash を指定すると -eo pipefail で動く (パイプの途中の失敗も拾う)
+    shell: bash
+
+env:
+  # 公開から 2 週間以上たった版を選ぶ (docs/deploy-cloudflare.md)
+  WRANGLER: wrangler@4.162.0
+  WRANGLER_SEND_METRICS: "false"
+
+jobs:
+  check:
+    name: 公開用のフォルダと wrangler deploy --dry-run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pwa-site
+        with:
+          dir: ${{ runner.temp }}/pwa
+      - name: wrangler deploy --dry-run (secret を使わない)
+        working-directory: ${{ runner.temp }}/pwa
+        run: npx --yes "$WRANGLER" deploy --dry-run
+
+  deploy:
+    name: 公開する
+    needs: check
+    # PR では動かさない (secret を使うのは main だけ。fork からの PR にも渡さない)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # secret はこの environment に置き、main からしか使えないようにする (docs/deploy-cloudflare.md)
+    environment: cloudflare
+    steps:
+      - name: Cloudflare の secret があるか確かめる
+        id: secrets
+        env:
+          # secret の値ではなく、あるかどうかだけを渡す
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [ "$HAS_TOKEN" = true ] && [ "$HAS_ACCOUNT" = true ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_TOKEN" = false ] && [ "$HAS_ACCOUNT" = false ]; then
+            # まだ置いていない。公開を飛ばす (公開版は前の版のまま動く)。失敗にはしない
+            msg="Cloudflare の secret (CLOUDFLARE_API_TOKEN・CLOUDFLARE_ACCOUNT_ID) がないので、公開を飛ばしました。公開版は前の版のままです。置き方は docs/deploy-cloudflare.md の「自動の公開」"
+            echo "::warning title=公開を飛ばしました::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            # 片方だけあるのは、置き忘れ。気づけるように失敗にする
+            echo "::error::CLOUDFLARE_API_TOKEN と CLOUDFLARE_ACCOUNT_ID の片方しかありません (token: ${HAS_TOKEN}、account: ${HAS_ACCOUNT})"
+            exit 1
+          fi
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: ./.github/actions/pwa-site
+        with:
+          dir: ${{ runner.temp }}/pwa
+      - name: 公開する (wrangler deploy。workers.dev の URL とメールアドレスは伏せて表示する)
+        if: steps.secrets.outputs.ready == 'true'
+        working-directory: ${{ runner.temp }}/pwa
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # 公開先の URL は、表示ではなくこのファイルから読む (次の手順)
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.json
+        # 失敗しても、Cloudflare は前の版のまま動く (アップロードが成功した版にだけ切り替わる)。
+        # 失敗は、このワークフローの失敗として GitHub が知らせる
+        run: |
+          npx --yes "$WRANGLER" deploy --message "poopcam ${GITHUB_SHA::7}" 2>&1 \
+            | sed -E \
+                -e 's#[A-Za-z0-9.-]+\.workers\.dev#<伏せた>.workers.dev#g' \
+                -e 's#[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}#<伏せたメールアドレス>#g'
+      - name: 公開版が一覧ファイルの版になったかを確かめる (URL は表示しない)
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          WRANGLER_OUTPUT: ${{ runner.temp }}/wrangler-output.json
+        run: |
+          url=$(jq -rs '[.[] | select(.type == "deploy") | .targets[]?
+                         | select(startswith("https://"))] | first // empty' "$WRANGLER_OUTPUT")
+          if [ -z "$url" ]; then
+            echo "::error::wrangler の出力に、公開先の URL (https://…) がありません"
+            exit 1
+          fi
+          # 念のため、URL とホスト名をログで伏せる (このあとの表示に出ても *** になる)
+          host=${url#https://}
+          host=${host%%/*}
+          echo "::add-mask::$url"
+          echo "::add-mask::$host"
+          PWA_URL="$url" python scripts/check_pwa.py
+          echo "公開しました: $(git rev-parse --short HEAD) (一覧ファイルの版と同じことを確かめました)" >> "$GITHUB_STEP_SUMMARY"
