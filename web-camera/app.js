@@ -4,13 +4,15 @@
 //    (poopcam-server と同じオリジンから配信される前提。API は相対パス)
 //  - このブラウザの中で検出: ONNX Runtime Web (WebGPU / WebAssembly) で端末内だけで推論する。
 //    サーバー不要・映像は端末の外に出ない
-// - 通知の条件を満たしたら、この端末でも音 (設定で選ぶ。既定はずんだもんの声) とバイブで知らせる
+// - 対象 (フン) が見えている間は、この端末で音 (設定で選ぶ。既定はずんだもんの声) とバイブを鳴らし続ける。
+//   見えなくなるか、「音を止める」を押すと止まる (判定は alarm.js)
 // - カメラ (getUserMedia) は HTTPS か localhost でしか使えない
 
+import { Alarm, RINGING, SILENCED, clearSecFor, targetLabels } from "./alarm.js";
 import { BrowserDetector, Gate } from "./detector.js";
 import {
-  alertText, backendName, boxLabel, fileVideoStateText, finishText, imageResultText, isVideoFile,
-  metricsText, targetsText, tileText,
+  alertText, backendName, boxLabel, fileVideoStateText, finishText, foundText, imageResultText, isVideoFile,
+  metricsText, silencedText, stopAlarmText, targetsText, tileText,
 } from "./format.js";
 import {
   boxToScreen, captureLongSide, labelPosition, nextCaptureSide, overlayTransform, scaledSize, tileSeams,
@@ -25,9 +27,12 @@ const stage = $("stage");
 const toggleBtn = $("toggle");
 const settingsDialog = $("settings");
 const settingsForm = $("settingsForm");
+const stopAlarmBtn = $("stopAlarm");
 
-// 1 回見つけたら、すぐ知らせる (サーバーの既定 MIN_CONSECUTIVE_HITS=1 と同じ)。同じ種類は 60 秒あける
+// 選んだ動画で「通知の条件を満たした」かを数える (サーバーの既定 MIN_CONSECUTIVE_HITS=1 と同じ)
 const MIN_HITS = 1;
+const VIBRATION = [200, 100, 200];
+const VIBRATION_SEC = 0.5;
 const MODEL_URL = "vendor/model.onnx";
 const NAMES_URL = "vendor/model.json";
 
@@ -56,7 +61,10 @@ let videoStats = null;
 let serverless = false;   // 検出サーバーがない (静的ホスティングなど) → ブラウザ内で検出する
 let detectorPromise = null;
 let audioCtx = null;
-const gate = new Gate({ minHits: MIN_HITS, cooldownSec: 60 });
+// 見えている間、音を鳴らし続ける (監視・選んだ動画を始めるたびに作り直す)
+let alarm = null;
+let serverTargets = null; // サーバーの対象のクラス (/api/health の target_classes)
+let soundError = false;   // 鳴らせなかったことを、1 回だけ表示する
 
 const useBrowser = () => settings.transport === "browser" || serverless;
 
@@ -102,6 +110,7 @@ async function probeServer() {
     if (!res.ok) throw new Error(String(res.status));
     const health = await res.json(); // 静的ホスティングが HTML を返したときはここで失敗する
     serverless = false;
+    serverTargets = new Set(health.target_classes ?? []);
     return { health };
   } catch { /* 検出サーバーがない (静的ホスティングなど) */ }
   try {
@@ -126,12 +135,66 @@ function ensureAudio() {
   return audioCtx;
 }
 
-/** 設定で選んだ音を鳴らす。鳴らせなくても検出は続ける。 */
-function alertSound() {
-  playAlert(audioCtx, settings.sound).catch((e) => {
-    $("last").textContent += ` (音を鳴らせません: ${e.message})`;
+/**
+ * 設定で選んだ音とバイブを 1 回鳴らす (alarm が、見えている間くり返し呼ぶ)。
+ * 鳴らせなくても検出は続ける。戻り値は、鳴っている長さと、途中で止める手段。
+ */
+async function ringOnce() {
+  navigator.vibrate?.(VIBRATION);
+  let sound = { duration: 0, stop() {} };
+  try {
+    sound = await playAlert(audioCtx, settings.sound);
+  } catch (e) {
+    if (!soundError) $("last").textContent += ` (音を鳴らせません: ${e.message})`;
+    soundError = true;
+  }
+  return {
+    duration: Math.max(sound.duration, VIBRATION_SEC),
+    stop() {
+      sound.stop();
+      navigator.vibrate?.(0);
+    },
+  };
+}
+
+/** 監視・選んだ動画を始めるときに、鳴らす・止めるの判定を作り直す。clock は見えなくなったかを数える時計。 */
+function newAlarm(clock) {
+  alarm?.reset();
+  soundError = false;
+  alarm = new Alarm({
+    clearSec: clearSecFor(settings.interval), ring: ringOnce, onChange: showAlarm, ...(clock && { clock }),
   });
 }
+
+/**
+ * 監視中・選んだ動画の 1 コマの結果で、鳴らす・止めるを決める (選んだ画像では呼ばない)。
+ * サーバーで検出しているときも、LINE / FCM の通知 (r.notified) とは切り離し、対象のクラスが見えているかで決める。
+ * 鳴らし始めたら、そのクラスを r.rang に入れる (表示に使う)。at はそのコマの時刻 (選んだ動画の再生位置)。
+ */
+function feedAlarm(r, targets, at) {
+  r.rang = [];
+  if (!alarm) return;
+  alarm.clearSec = clearSecFor(settings.interval);
+  const labels = targetLabels(r, targets);
+  const before = alarm.state;
+  if (alarm.update(labels.length > 0, at) === RINGING && before !== RINGING) r.rang = labels;
+}
+
+/** 鳴っている間だけ、大きな「音を止める」ボタンを出し、映像の枠を赤くする。 */
+function showAlarm(state) {
+  const ringing = state === RINGING;
+  stopAlarmBtn.textContent = stopAlarmText(settings.sound);
+  stopAlarmBtn.hidden = !ringing;
+  stage.classList.toggle("alarm", ringing);
+}
+
+// 止めたあとは、同じフンが見え続けている間は鳴らさない (見えなくなってから見つけたら、また鳴らす)
+stopAlarmBtn.addEventListener("click", () => {
+  if (alarm?.silence() !== SILENCED) return;
+  const last = $("last");
+  last.textContent = silencedText({ fileVideo, videoTime: video.currentTime });
+  last.className = "";
+});
 
 // ---------- 設定 (値の正規化・読み込み・保存は settings.js) ----------
 
@@ -183,12 +246,14 @@ function showResult(r, elapsedMs) {
   lastResult = r;
   lastResultAt = performance.now();
   $("metrics").textContent = metricsText(r, elapsedMs);
+  // 音とバイブは alarm が鳴らす (見えている間、鳴らし続ける)。ここでは文だけ出す
+  const last = $("last");
   if (r.notified.length) {
-    const last = $("last");
     last.textContent = alertText(r, { fileVideo });
     last.className = "alert";
-    navigator.vibrate?.([200, 100, 200]);
-    alertSound();
+  } else if (r.rang?.length) {
+    last.textContent = foundText(r.rang, { fileVideo, videoTime: r.videoTime });
+    last.className = "alert";
   }
   drawOverlay();
 }
@@ -338,6 +403,7 @@ function connectWs() {
     inFlight = false;
     if (r.error) { setState(`エラー: ${r.error}`, "error"); return; }
     setState("監視中 (WebSocket)", "ok");
+    feedAlarm(r, serverTargets);
     showResult(r, performance.now() - wsSentAt);
   };
   sock.onclose = (ev) => {
@@ -379,8 +445,12 @@ async function tick() {
       const r = await det.detect(video, video.videoWidth, video.videoHeight, tileOptions(settings.tiles));
       if (!current()) return;
       Object.assign(r, { local: true, backend: backendName(det.backend) });
-      if (fileVideo) judgeVideoFrame(r, at);
-      else r.notified = gate.update(r.detections.map((d) => d.label));
+      if (fileVideo) {
+        judgeVideoFrame(r, at, det.targets);
+      } else {
+        feedAlarm(r, det.targets);
+        r.notified = r.rang; // ブラウザ内検出は LINE / FCM に通知しない。鳴らし始めたことを「検出」として出す
+      }
       setState(fileVideo ? fileVideoState() : `監視中 (このブラウザの中 / ${r.backend})`, "ok");
       showResult(r, r.inference_ms);
     } catch (e) {
@@ -397,7 +467,7 @@ async function tick() {
       const at = video.currentTime; // 結果が返るころには先へ進んでいるので、撮った時点の再生位置を覚えておく
       const { result, elapsedMs } = await sendHttp(await captureJpeg(), { notify: false });
       if (!current()) return;
-      judgeVideoFrame(result, at);
+      judgeVideoFrame(result, at, serverTargets);
       setState(fileVideoState(), "ok");
       showResult(result, elapsedMs);
     } catch (e) {
@@ -425,6 +495,7 @@ async function tick() {
       const { result, elapsedMs } = await sendHttp(blob);
       if (!current()) return;
       setState("監視中 (HTTP)", "ok");
+      feedAlarm(result, serverTargets);
       showResult(result, elapsedMs);
       inFlight = false;
     }
@@ -479,10 +550,12 @@ function clearFileVideo() {
 /**
  * 選んだ動画の 1 コマの結果を、そのコマを撮った時点の再生位置 at (秒) で判定して数える。
  * 結果が返るのは、送信や推論の時間の分だけあとなので、今の再生位置は使わない。
+ * 鳴らす・止めるも、カメラと同じ判定を、再生位置を時計にして行う (targets は対象のクラス)。
  */
-function judgeVideoFrame(r, at) {
+function judgeVideoFrame(r, at, targets) {
   r.videoTime = at;
   r.notified = videoGate.update(r.detections.map((d) => d.label), at);
+  feedAlarm(r, targets, at);
   videoStats.frames += 1;
   if (r.detections.length) videoStats.detected += 1;
   if (r.notified.length) {
@@ -500,6 +573,7 @@ function finishFileVideo() {
   running = false;
   clearTimeout(timer);
   inFlight = false;
+  alarm?.reset(); // 動画が終わったら、音も止める
   stage.classList.remove("running");
   toggleBtn.textContent = "監視を開始";
   setState(finishText(videoStats), videoStats.detected ? "ok" : "idle");
@@ -551,6 +625,7 @@ async function startFileVideo(file) {
   // (時刻は、コマごとに judgeVideoFrame が、撮った時点の再生位置を渡す)
   videoGate = new Gate({ minHits: MIN_HITS, cooldownSec: 600 });
   videoStats = { frames: 0, detected: 0, notified: 0, firstNotifiedAt: null };
+  newAlarm(() => video.currentTime);
   lastResult = null;
   $("last").textContent = "";
   video.currentTime = 0;
@@ -676,6 +751,7 @@ async function start() {
   stage.classList.add("running");
   toggleBtn.textContent = "監視を停止";
   requestWakeLock();
+  newAlarm();
   if (useBrowser()) {
     setState("モデルを読み込み中…", "busy"); // 初回は約 12MB + ONNX Runtime の読み込みがある
   } else if (settings.transport === "ws") {
@@ -696,6 +772,7 @@ async function stop() {
   inFlight = false;
   clearTimeout(wsRetryTimer); // 再接続待ちが残っていると、次の開始のあとで 2 本目のソケットを作る
   wsRetryTimer = null;
+  alarm?.reset(); // 監視を止めたら、音も止める
   const sock = ws;
   ws = null; // 先に外しておくと、閉じたときのイベントは古いソケットのものとして無視される
   sock?.close();

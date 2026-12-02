@@ -24,17 +24,18 @@ class FakeContext {
   async resume() { this.resumed++; }
   createOscillator() {
     const osc = { type: "sine", frequency: new FakeParam(), connect: (n) => n, start(t) { this.startAt = t; },
-      stop(t) { this.stopAt = t; } };
+      stop(t) { if (t === undefined) this.stoppedNow = true; else this.stopAt = t; } };
     this.oscillators.push(osc);
     return osc;
   }
   createGain() { return { gain: new FakeParam(), connect: (n) => n }; }
   createBufferSource() {
-    const src = { connect: (n) => { src.to = n; return n; }, start(t) { this.startAt = t; } };
+    const src = { connect: (n) => { src.to = n; return n; }, start(t) { this.startAt = t; },
+      stop() { this.stoppedNow = true; } };
     this.sources.push(src);
     return src;
   }
-  decodeAudioData(data, ok) { this.decoded++; ok({ decodedFrom: data.byteLength }); }
+  decodeAudioData(data, ok) { this.decoded++; ok({ decodedFrom: data.byteLength, duration: 0.81 }); }
 }
 
 test("選べる音: 設定の値と、ずんだもんの音声ファイル", () => {
@@ -96,4 +97,29 @@ test("ずんだもん: 取ってこられなければエラーにし、次はや
   await playAlert(ctx, "zundamon");
   assert.equal(calls, 2);
   assert.equal(ctx.sources.length, 1);
+});
+
+test("鳴らした音の長さを返す (鳴らし続けるときの間隔に使う)", async () => {
+  const lengths = {};
+  for (const id of ["siren", "alarm", "beep", "off"]) lengths[id] = (await playAlert(new FakeContext(), id)).duration;
+  assert.deepEqual(lengths, { siren: 3.6, alarm: 2.17, beep: 0.64, off: 0 });
+  assert.equal((await playAlert(null, "siren")).duration, 0);
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+  assert.equal((await playAlert(new FakeContext(), "zundamon")).duration, 0.81); // 音声ファイルの長さ
+});
+
+test("stop(): 鳴っている途中の音と、まだ鳴っていない音をすぐ止める", async () => {
+  const ctx = new FakeContext();
+  const sound = await playAlert(ctx, "alarm");
+  sound.stop();
+  assert.equal(ctx.oscillators.length, 12);
+  assert.ok(ctx.oscillators.every((o) => o.stoppedNow));
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+  const voice = await playAlert(ctx, "zundamon");
+  voice.stop();
+  assert.ok(ctx.sources.at(-1).stoppedNow);
+  // 止め終わった音をもう一度止めても (古いブラウザが例外を出しても)、エラーにしない
+  ctx.oscillators[0].stop = () => { throw new Error("InvalidStateError"); };
+  sound.stop();
+  (await playAlert(ctx, "off")).stop();
 });

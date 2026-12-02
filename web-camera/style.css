@@ -70,6 +70,28 @@ label.button {
 
 #stage.running #placeholder, #stage.still #placeholder { display: none; }
 
+/* 鳴っている間: 映像の縁を赤く点滅させ、画面の下に大きな「音を止める」を出す */
+#stage.alarm { outline: 6px solid var(--danger); outline-offset: -6px; animation: alarm-blink 1s steps(2) infinite; }
+@keyframes alarm-blink { 50% { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { #stage.alarm { animation: none; } }
+
+#stopAlarm {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 10;
+  min-height: 96px;
+  border: none;
+  border-radius: 16px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 28px;
+  font-weight: 700;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.5);
+}
+#stopAlarm[hidden] { display: none; }
+
 #status {
   display: grid;
   gap: 4px;
