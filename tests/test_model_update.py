@@ -5,10 +5,12 @@
 本物の読み込み (onnxruntime) は、同梱の poop.onnx で確かめる。
 """
 
+import gc
 import hashlib
 import json
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -30,8 +32,8 @@ ROOT = Path(__file__).resolve().parents[1]
 POOP_ONNX = ROOT / "src" / "poopcam" / "models" / "poop.onnx"
 
 
-def model_bytes(tag: str, names=("Home", "Poop")) -> bytes:
-    return f"{tag}|{','.join(names)}".encode()
+def model_bytes(tag: str, names=("Home", "Poop"), input_size: int = 640) -> bytes:
+    return f"{tag}|{','.join(names)}|{input_size}".encode()
 
 
 def sha256(body: bytes) -> str:
@@ -39,29 +41,34 @@ def sha256(body: bytes) -> str:
 
 
 class FakeDetector:
-    """ファイルの中身からクラス名を読む。
+    """ファイルの中身 (<印>|<クラス名,...>|<入力の大きさ>) からクラス名を読む。
 
-    Detector と同じく、モデルにないクラスを指定すると ValueError。
+    Detector と同じく、モデルにないクラスを指定すると ValueError。入力の大きさが固定のモデルと
+    同じく、INPUT_SIZE がモデルの入力と違うと、作るときではなく推論のときに失敗する。
     """
 
-    def __init__(self, path, target_classes, seen=None):
-        tag, names = Path(path).read_bytes().decode().split("|")
+    def __init__(self, path, target_classes, input_size=640, seen=None):
+        tag, names, model_input = Path(path).read_bytes().decode().split("|")
         self.tag = tag
         self.class_names = names.split(",")
         self.target_classes = set(target_classes)
+        self.input_size = input_size
+        self.model_input = int(model_input)
         self.seen = seen
         missing = self.target_classes - set(self.class_names)
         if missing:
             raise ValueError(f"モデルに存在しないクラスが指定されています: {sorted(missing)}")
 
     def detect(self, frame):
+        if self.input_size != self.model_input:
+            raise ValueError(f"Got invalid dimensions for input: {self.input_size}")
         if self.seen is not None:
-            self.seen.append(self.tag)
+            self.seen.append((self.tag, frame.shape[:2]))
         return []
 
 
 def fake_build(settings, path):
-    return FakeDetector(path, settings.target_classes)
+    return FakeDetector(path, settings.target_classes, settings.input_size)
 
 
 def manifest(body: bytes, name="poop-test", version=2, **changes) -> dict:
@@ -214,6 +221,37 @@ def test_class_names_different_from_the_manifest_do_not_switch(settings, tmp_pat
     # 次に確かめたときも、同じ版は取得し直さない
     assert updater.prepare() is None
     assert len(session.calls) == 3
+
+
+def test_model_with_a_different_input_size_does_not_switch(settings, tmp_path):
+    # INPUT_SIZE=320 と、320 で書き出したモデルで監視しているところに、入力が 640 固定の版が来た
+    # (Codex の指摘)。差し替える前に 1 回推論して確かめ、今のモデルで続ける
+    settings.model_path.write_bytes(model_bytes("local", input_size=320))
+    s320 = settings.model_copy(update={"input_size": 320})
+    body = model_bytes("v2", input_size=640)
+    data = manifest(body)
+    updater, session = make_updater(s320, json_response(data), FakeResponse(body),
+                                    json_response(data))
+    pipeline = make_pipeline(updater.load_initial(), tmp_path)
+
+    assert updater.prepare() is None
+    assert pipeline.detector.tag == "local"
+    pipeline.process(np.zeros((8, 8, 3), dtype=np.uint8))  # 検出は続けられる
+    assert files_in(settings.model_update_dir) == []
+    assert updater.prepare() is None  # 同じ版は取得し直さない
+    assert len(session.calls) == 3
+
+
+def test_restart_skips_a_saved_model_that_does_not_fit_input_size(settings, tmp_path):
+    body = model_bytes("v2", input_size=640)
+    first, _ = make_updater(settings, json_response(manifest(body)), FakeResponse(body))
+    first.load_initial()
+    first.activate(first.prepare())
+
+    # .env の INPUT_SIZE を 320 に変えて再起動した
+    settings.model_path.write_bytes(model_bytes("local", input_size=320))
+    again, _ = make_updater(settings.model_copy(update={"input_size": 320}))
+    assert again.load_initial().tag == "local"
 
 
 def test_network_error_keeps_the_current_model(settings, tmp_path, caplog):
@@ -371,17 +409,24 @@ def test_off_uses_model_path_and_never_touches_the_network(settings, tmp_path):
 
 
 class LoopCamera:
-    """コマを返し続ける。新しいモデル (v2) で数コマ処理したか、上限まで読んだら止める。"""
+    """コマ (8x8) を返し続ける。新しいモデル (v2) で数コマ処理したか、上限まで読んだら止める。
 
-    def __init__(self, stop, seen, limit=2000):
+    止めるときに、起動時の検出器 (initial) がまだ残っているかを調べる。
+    """
+
+    def __init__(self, stop, seen, initial, limit=2000):
         self.stop = stop
         self.seen = seen
+        self.initial = initial
         self.reads = 0
         self.limit = limit
+        self.initial_alive_after_swap = None
 
     def read(self):
         self.reads += 1
-        if self.reads >= self.limit or self.seen.count("v2") >= 3:
+        if self.reads >= self.limit or loop_tags(self.seen).count("v2") >= 3:
+            gc.collect()
+            self.initial_alive_after_swap = self.initial() is not None
             self.stop.set()
         time.sleep(0.002)
         return np.zeros((8, 8, 3), dtype=np.uint8)
@@ -390,25 +435,32 @@ class LoopCamera:
         pass
 
 
+def loop_tags(seen):
+    """メインループのコマ (8x8) を処理した検出器の印 (差し替える前の試しの推論は除く)。"""
+    return [tag for tag, shape in seen if shape == (8, 8)]
+
+
 def test_raspberry_pi_loop_swaps_the_detector_between_frames(settings, tmp_path):
-    seen: list[str] = []
+    seen: list = []
 
     def build(s, path):
-        return FakeDetector(path, s.target_classes, seen)
+        return FakeDetector(path, s.target_classes, s.input_size, seen)
 
     body = model_bytes("v2")
     updater, _ = make_updater(settings, json_response(manifest(body)), FakeResponse(body),
                               build=build)
     stop = threading.Event()
-    camera = LoopCamera(stop, seen)
-    assert run(settings, camera, updater.load_initial(), [], ImageStorage(tmp_path / "cap"),
+    initial = updater.load_initial()
+    camera = LoopCamera(stop, seen, weakref.ref(initial))
+    assert run(settings, camera, initial, [], ImageStorage(tmp_path / "cap"),
                stop, dry_run=True, paced=False, updater=updater)
 
     assert camera.reads < camera.limit, "上限まで回っても、差し替わりませんでした"
     assert updater.current.version == 2
     # はじめは手元のモデル、差し替えたあとは新しいモデルだけ (古いものに戻らない)
-    switched = seen.index("v2")
-    assert switched > 0 and set(seen[:switched]) == {"local"} and set(seen[switched:]) == {"v2"}
+    tags = loop_tags(seen)
+    switched = tags.index("v2")
+    assert switched > 0 and set(tags[:switched]) == {"local"} and set(tags[switched:]) == {"v2"}
 
 
 def test_background_thread_prepares_and_apply_pending_swaps(settings, tmp_path):
@@ -477,6 +529,18 @@ def test_downloaded_onnx_is_loaded_and_wrapped_with_env_tiles(tmp_path):
     assert (detector.cols, detector.rows) == (4, 2)
     assert detector.class_names == ["Home", "Poop"]
     assert detector.detect(np.zeros((480, 640, 3), dtype=np.uint8)) == []
+
+
+def test_real_onnx_with_a_different_input_size_is_not_switched(tmp_path):
+    # 同梱の poop.onnx は入力が 640 固定。INPUT_SIZE=320 では、推論で INVALID_ARGUMENT になる
+    body = POOP_ONNX.read_bytes()
+    s = Settings(_env_file=None, model_update="auto", model_path=tmp_path / "none.onnx",
+                 target_classes=["Poop"], model_update_dir=tmp_path / "models", input_size=320)
+    updater = ModelUpdater(s, session=FakeSession(json_response(manifest(body)),
+                                                  FakeResponse(body)))
+    assert updater.prepare() is None
+    assert updater.current.source == "local"
+    assert files_in(tmp_path / "models") == []
 
 
 def test_create_app_from_settings_reports_the_local_model(tmp_path):

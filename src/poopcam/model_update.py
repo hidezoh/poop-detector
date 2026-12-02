@@ -10,7 +10,8 @@ MODEL_UPDATE=auto のとき、起動時と MODEL_UPDATE_INTERVAL_SEC ごとに�
    (例: ["dog"] のまま、dog のないモデルに変えると、何も検出しなくなる)。
 4. <MODEL_UPDATE_DIR>/<name>-v<version>.onnx に取得する
    (.part に書き、SHA-256 と大きさを確かめてから名前を変える。model_manifest.download)。
-5. 新しい検出器を作り、モデルのクラス名が一覧ファイルの names と同じかを確かめる。
+5. 新しい検出器を作り、モデルのクラス名が一覧ファイルの names と同じかを確かめ、1 回試しに推論する
+   (入力の大きさが INPUT_SIZE と違う固定のモデルは、作るときではなく推論のときに失敗するため)。
    タイルの分け方 (DETECT_ROI・DETECT_TILE_*) は .env の値で包み直す。
    一覧ファイルの recommended は、ログに出すだけ。
 6. pipeline.detector を差し替える。実行中の推論は、古いセッションで最後まで終わる。
@@ -36,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
 import requests
 
 from poopcam import model_manifest
@@ -177,6 +179,7 @@ class ModelUpdater:
             if file_sha256(info.file) != info.sha256:
                 raise ManifestError("ファイルが壊れています (SHA-256 が記録と違います)")
             detector = self._build(self.settings, info.file)
+            try_inference(detector, self.settings.input_size)  # INPUT_SIZE を変えたときのため
         except Exception as e:  # noqa: BLE001 — 使えなければ、次の候補で動き出す
             log.warning("前に取得したモデルを使えません: %s", e)
             return None
@@ -241,6 +244,7 @@ class ModelUpdater:
                     f"モデルのクラス名 {list(names)} が、一覧ファイルの names"
                     f" {list(manifest.names)} と違います"
                 )
+            try_inference(detector, self.settings.input_size)
         except Exception:
             # 取得できたのに使えない版は、取得し直さない。記録にないファイルは残さない
             self._rejected.add(manifest.sha256)
@@ -386,6 +390,18 @@ class ModelUpdater:
             return False
         self.activate(prepared, pipeline)
         return True
+
+
+def try_inference(detector: Any, input_size: int) -> None:
+    """差し替える前に、1 回試しに推論する (失敗したら例外)。
+
+    入力の大きさが固定のモデルは、INPUT_SIZE と違っても、作るときには失敗せず、推論のときに
+    失敗する (例: INPUT_SIZE=320 で、入力が 640 のモデル)。差し替えてから失敗すると、
+    ラズパイの監視ループが止まり、サーバーの検出がすべて失敗するので、先に確かめる。
+    タイルに分けるときも、中の検出器で 1 回だけ推論する。
+    """
+    inner = getattr(detector, "detector", detector)
+    inner.detect(np.zeros((input_size, input_size, 3), dtype=np.uint8))
 
 
 def _class_names(detector: Any) -> tuple[str, ...]:
