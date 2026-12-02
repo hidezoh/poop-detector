@@ -1,0 +1,27 @@
+# このリポジトリの Python の準備。CI (ci.yml) と、あとで作る公開のワークフロー (#41) で共通に使う。
+# Python の版は、ラズパイ (Raspberry Pi OS Bookworm) の標準に合わせて 3.11。
+name: Python の準備
+description: Python 3.11 を用意し、pip で依存を入れる (pip のキャッシュあり)
+inputs:
+  install:
+    description: >-
+      pip install に渡すもの (空白で区切る。空なら何も入れない)。
+      pip のキャッシュの鍵は pyproject.toml だけで決まるので、入れるものを変えても同じ鍵になる。
+    default: -e .[dev]
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.11"
+        cache: pip
+        cache-dependency-path: pyproject.toml
+    - name: pip install
+      if: inputs.install != ''
+      shell: bash
+      env:
+        INSTALL: ${{ inputs.install }}
+      # 空白で区切って渡すため、引用符で囲まない。.[dev] がファイル名に展開されないよう、set -f にする
+      run: |
+        set -f
+        python -m pip install $INSTALL

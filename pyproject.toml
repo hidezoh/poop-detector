@@ -25,7 +25,8 @@ training = ["ultralytics>=8.1", "onnx>=1.15", "onnxslim>=0.1"]
 world = ["poopcam[training]", "open_clip_torch>=2.24"]
 # スマホモード (古いスマホをカメラにする) の検出サーバー
 server = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "python-multipart>=0.0.9"]
-dev = ["pytest>=8.0", "ruff>=0.5", "httpx>=0.27", "pyyaml>=6.0", "poopcam[server]"]
+# 開発・テスト用。onnx は training/strip_onnx_metadata.py のテストに要る (ultralytics は入れない)
+dev = ["pytest>=8.0", "ruff>=0.5", "httpx>=0.27", "pyyaml>=6.0", "onnx>=1.15", "poopcam[server]"]
 # picamera2 は pip ではなく apt (python3-picamera2) で入れる。scripts/install_on_pi.sh 参照
 
 [project.scripts]
