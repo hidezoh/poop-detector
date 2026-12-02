@@ -89,7 +89,8 @@ python scripts/prepare_web.py --manifest dist/next.json   # Release から取得
 poopcam-server --dry-run    # PWA の「このブラウザの中で検出」で、フンの写真・録画に枠が付くこと
 ```
 
-サーバーで検出するときは、同じファイルを `MODEL_PATH` に置いて確かめます (README の「1. モデルを用意する」)。
+サーバーで検出するときは、同じファイルを `MODEL_PATH` に置き、`MODEL_UPDATE=off` にして確かめます
+(README の「1. モデルを用意する」。`auto` のままだと、今の一覧ファイルの版に切り替わります)。
 
 ### 7. 一覧ファイルを PR で更新する (配り始める)
 
@@ -97,14 +98,18 @@ poopcam-server --dry-run    # PWA の「このブラウザの中で検出」で�
 (サーバー版が一覧ファイルを取りに行く URL は `https://raw.githubusercontent.com/hidezoh/poopcam/main/models/latest.json` 。
 数分キャッシュされるので、少し遅れて配られます)。同じ PR で、README の「1. モデルを用意する」の例も新しい版にします。
 
+- `MODEL_UPDATE=auto` のサーバー版 (`poopcam-server` と `poopcam`) は、次に確かめたとき (既定は 1 日 1 回と起動時) に、
+  新しい版を取得して、再起動せずに切り替えます。`TARGET_CLASSES` のクラスが `names` にない版には切り替えないので、
+  クラス名を変えるときは、README と `.env.example` の勧める `TARGET_CLASSES` も同じ PR で直します。
+
 - `pytest` が、一覧ファイルの書式 (必須の項目、`sha256` が 64 桁の 16 進、`url` がこのリポジトリの Releases か) を確かめます。
 - 前の版に戻すときも、一覧ファイルを前の版に戻す PR を出します。
 
 ## 一覧ファイル (`models/latest.json`)
 
-「最新のモデル」を決めるファイルです。`scripts/prepare_web.py` (公開版の PWA の `vendor/`) が読みます。
-サーバー版のモデルの更新・ブラウザ版のモデルの切り替え・公開版の自動公開も、このファイルを読む予定です
-(読む処理は `poopcam.model_manifest`)。
+「最新のモデル」を決めるファイルです。`scripts/prepare_web.py` (公開版の PWA の `vendor/`) と、サーバー版のモデルの更新
+(`poopcam.model_update`。README の「モデルの自動更新」) が読みます。ブラウザ版のモデルの切り替え・公開版の自動公開も、
+このファイルを読む予定です (読む処理は `poopcam.model_manifest`)。
 
 ```json
 {

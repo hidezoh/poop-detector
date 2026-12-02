@@ -9,6 +9,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from poopcam.model_manifest import DEFAULT_MANIFEST_URL
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -40,6 +42,16 @@ class Settings(BaseSettings):
     # タイルに分けるときに、範囲全体も 1 回推論する (推論が 1 回増える)。タイルの境目で切れる
     # 大きなフン (近くで撮ったもの) も見つかる。ブラウザ内検出のタイル分割も同じ
     detect_tile_full: bool = True
+
+    # ---- モデルの更新 (一覧ファイル models/latest.json の版に、再起動せずに切り替える) ----
+    # auto: 起動時と MODEL_UPDATE_INTERVAL_SEC ごとに一覧ファイルを確かめ、新しい版を取得して使う
+    # off: MODEL_PATH のモデルだけを使う (版を固定する)。
+    # 今 .env を使っている人の動作を変えないため、既定は off (.env.example では auto を勧める)
+    model_update: Literal["off", "auto"] = "off"
+    model_update_interval_sec: float = Field(86400.0, ge=60)
+    model_manifest_url: str = DEFAULT_MANIFEST_URL
+    # 取得したモデル (<name>-v<version>.onnx) と、その記録 (model-update.json) の置き場所
+    model_update_dir: Path = Path("src/poopcam/models")
 
     # ---- ループ制御 ----
     detection_interval_sec: float = Field(1.0, gt=0)
@@ -93,6 +105,13 @@ class Settings(BaseSettings):
         x1, y1, x2, y2 = v
         if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
             raise ValueError("DETECT_ROI は 0 <= 左 < 右 <= 1、0 <= 上 < 下 <= 1 にしてください")
+        return v
+
+    @field_validator("model_manifest_url")
+    @classmethod
+    def _check_manifest_url(cls, v: str) -> str:
+        if not v.startswith(("https://", "http://")):
+            raise ValueError("MODEL_MANIFEST_URL は https:// (か http://) で始まる URL にします")
         return v
 
     @field_validator(

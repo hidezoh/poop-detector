@@ -59,7 +59,12 @@ private リポジトリなので、ラズパイ上で `ssh-keygen` した公開�
 
 ## 5. モデルを配置
 
-PC で `python training/export_onnx.py` を実行し、できた ONNX をコピー:
+テンプレートの `.env` のままなら、この手順は要りません。同梱のフン検出モデル (`poop.onnx`、clone で入っている) で動き出し、
+起動したあと、一覧ファイルの最新のモデルを取得して、再起動せずに切り替えます (`MODEL_UPDATE=auto`。README の「モデルの自動更新」)。
+取得したモデルは `src/poopcam/models/` に、今の版と 1 つ前の版だけを置きます (1 つ約 13MB)。
+
+COCO の `dog` で代用するときだけ、PC で `python training/export_onnx.py` を実行し、できた ONNX をコピーして、
+`.env` を `MODEL_PATH=src/poopcam/models/yolov8n.onnx`・`TARGET_CLASSES=["dog"]`・`MODEL_UPDATE=off` にします:
 
 ```bash
 scp src/poopcam/models/yolov8n.onnx pi@raspberrypi.local:~/poopcam/src/poopcam/models/
@@ -84,8 +89,8 @@ scp firebase-service-account.json pi@raspberrypi.local:~/poopcam/secrets/
 ```bash
 cd ~/poopcam
 ./scripts/run_detector.sh --dry-run          # Ctrl+C で止める
-# 犬の写真で通知まで確認
-./scripts/run_detector.sh --image dog.jpg --once
+# フンの写真で通知まで確認 (dog で代用する設定なら、犬の写真)
+./scripts/run_detector.sh --image poop.jpg --once
 ```
 
 ## 8. 常駐させる

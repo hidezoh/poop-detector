@@ -23,8 +23,10 @@
 
 - **ラズパイだけで推論**: YOLOv8 nano を ONNX にして ONNX Runtime (CPU) で動かす。PyTorch 不要。
 - **通知しすぎない**: 数フレーム連続で検出したら通知し、同じクラスはクールダウン中に再通知しない。
-- **モデル差し替えが簡単**: 初期状態は COCO の `dog` で代用。学習したフン検出モデルに
-  `.env` の 2 行を変えるだけで切り替えられる (クラス名は ONNX のメタデータから自動取得)。
+- **最新のモデルに、再起動せずに切り替わる**: テンプレートの `.env` (`MODEL_UPDATE=auto`) なら、同梱のフン検出モデルで
+  動き出し、一覧ファイル (`models/latest.json`) の最新のモデルを取得して切り替える (1 日 1 回確かめる)。
+- **モデル差し替えが簡単**: 自分で学習したモデルも、`.env` の 2 行を変えるだけで切り替えられる
+  (クラス名は ONNX のメタデータから自動取得)。
 - **USB カメラ・ラズパイカメラモジュール (picamera2)・IP カメラ (RTSP。Tapo など) に対応**。
   高解像度の映像は、検出する範囲を絞ってタイルに分けると、小さなフンを見つけやすくなります。
 - **古いスマホをカメラにできる**: ブラウザで URL を開くだけ (アプリのインストール不要、PWA)。
@@ -53,19 +55,23 @@
 
 ### 1. モデルを用意する (PC で)
 
-**同梱のフン検出モデルを使うなら、この手順は要りません。** リポジトリに入っている
-`src/poopcam/models/poop.onnx` を使うように、`.env` を次のようにします
-(クラス名は大文字・小文字を区別します。`Home` は通知の対象にしません)。
+**テンプレートの `.env` ([.env.example](.env.example)) のままなら、この手順は要りません。** 次の設定になっていて、
+リポジトリに入っている同梱のフン検出モデル `src/poopcam/models/poop.onnx` で動き出し、起動したあと、
+一覧ファイル [`models/latest.json`](models/latest.json) の最新のモデル (今は poop-overhead v1) を取得して、
+再起動せずに切り替えます (下の「モデルの自動更新」)。クラス名は大文字・小文字を区別します
+(`Home` は通知の対象にしません)。
 
 ```dotenv
 MODEL_PATH=src/poopcam/models/poop.onnx
 TARGET_CLASSES=["Poop"]
+MODEL_UPDATE=auto
 ```
 
-**高い所に置いた 4K のカメラ (Tapo など) で使うなら**、追加学習したモデル `poop-overhead.onnx` を
-[GitHub の Releases](https://github.com/hidezoh/poopcam/releases/tag/poop-overhead-v1) から取得します
+**版を固定したいとき** (`MODEL_UPDATE=off`) は、モデルを自分で取得して `MODEL_PATH` に書きます。
+高い所に置いた 4K のカメラ (Tapo など) 向けに追加学習したモデル `poop-overhead.onnx` は、
+[GitHub の Releases](https://github.com/hidezoh/poopcam/releases/tag/poop-overhead-v1) にあります
 (モデルカードも同じページにあります)。一般の写真でも、同梱の `poop.onnx` と同じくらい見つけます。
-どの版が最新かは、一覧ファイル [`models/latest.json`](models/latest.json) に書いてあります
+どの版が最新かは、一覧ファイルに書いてあります
 (`url`・`sha256`・`names`。書式は [docs/publish-model.md](docs/publish-model.md) の「一覧ファイル」)。
 下の例は、今の最新の poop-overhead v1 です。
 
@@ -79,12 +85,13 @@ shasum -a 256 src/poopcam/models/poop-overhead.onnx
 ```dotenv
 MODEL_PATH=src/poopcam/models/poop-overhead.onnx
 TARGET_CLASSES=["Poop"]
+MODEL_UPDATE=off
 DETECT_TILE_COLS=4   # 4K の映像はタイルに分けて検出する (3x2 でも可)
 DETECT_TILE_ROWS=2
 ```
 
-COCO の `dog` で代用する初期設定のまま試すときは、`yolov8n.onnx` を作ります
-(ultralytics が要るので PC で行います)。
+COCO の `dog` で代用するとき (`.env` に書かなかったときの既定。`MODEL_PATH=src/poopcam/models/yolov8n.onnx`・
+`TARGET_CLASSES=["dog"]`・`MODEL_UPDATE=off`) は、`yolov8n.onnx` を作ります (ultralytics が要るので PC で行います)。
 
 ```bash
 git clone git@github.com:hidezoh/poopcam.git && cd poopcam
@@ -101,7 +108,8 @@ python training/export_onnx.py   # yolov8n.pt を取得し src/poopcam/models/yo
 # ラズパイ上で
 git clone git@github.com:hidezoh/poopcam.git ~/poopcam
 cd ~/poopcam && ./scripts/install_on_pi.sh
-# yolov8n.onnx を使う場合だけ、PC からコピーする (同梱の poop.onnx は clone で入っている)
+# yolov8n.onnx を使う場合だけ、PC からコピーする
+# (同梱の poop.onnx は clone で入っている。テンプレートの .env なら、最新のモデルも自動で取得する)
 scp src/poopcam/models/yolov8n.onnx pi@raspberrypi.local:~/poopcam/src/poopcam/models/
 ```
 
@@ -144,8 +152,11 @@ poopcam --video rec.mp4 --dry-run      # 録画をカメラの代わりに流し
 |---|---|---|
 | `CAMERA_BACKEND` | `opencv` | `opencv` (USB) / `picamera2` (カメラモジュール) / `rtsp` (IP カメラ) |
 | `RTSP_URL` | (なし) | `CAMERA_BACKEND=rtsp` のときの URL (パスワードが入る)。設定すると `poopcam-server` も映像を配る。下の「IP カメラ」を参照 |
-| `MODEL_PATH` | `src/poopcam/models/yolov8n.onnx` | ONNX モデル |
-| `TARGET_CLASSES` | `["dog"]` | 通知対象クラス (大文字・小文字を区別)。同梱の `poop.onnx` なら `["Poop"]` |
+| `MODEL_PATH` | `src/poopcam/models/yolov8n.onnx` | ONNX モデル (テンプレートの `.env` は、同梱の `poop.onnx`) |
+| `TARGET_CLASSES` | `["dog"]` | 通知対象クラス (大文字・小文字を区別)。同梱の `poop.onnx` なら `["Poop"]` (テンプレートの `.env` の値) |
+| `MODEL_UPDATE` | `off` | `auto` なら、一覧ファイルの最新のモデルを取得し、再起動せずに切り替える (テンプレートの `.env` の値)。`off` は `MODEL_PATH` だけを使う。下の「モデルの自動更新」 |
+| `MODEL_UPDATE_INTERVAL_SEC` | `86400` | 一覧ファイルを確かめる間隔 (秒、60 以上) |
+| `MODEL_UPDATE_DIR` | `src/poopcam/models` | 取得したモデル (`<名前>-v<版>.onnx`) の置き場所 |
 | `CONFIDENCE_THRESHOLD` | `0.5` | 信頼度の閾値 |
 | `INPUT_SIZE` | `640` | 推論サイズ (エクスポート時と同じにする) |
 | `DETECT_ROI` | (画像全体) | 検出する範囲 `[左, 上, 右, 下]` (0〜1 の割合) |
@@ -158,6 +169,22 @@ poopcam --video rec.mp4 --dry-run      # 録画をカメラの代わりに流し
 | `NOTIFY_MIN_INTERVAL_SEC` | `60` | カメラをまたいだ全体の最小通知間隔 |
 
 検出画像は `captures/YYYY-MM-DD/` に保存され、`STORAGE_MAX_FILES` 枚を超えると古い順に消えます。
+
+### モデルの自動更新 (`MODEL_UPDATE=auto`)
+
+ラズパイモード (`poopcam`) とスマホモードのサーバー (`poopcam-server`) は、起動時と 1 日ごと (`MODEL_UPDATE_INTERVAL_SEC`) に、
+リポジトリの一覧ファイル (`https://raw.githubusercontent.com/hidezoh/poopcam/main/models/latest.json` 。GitHub の API は使いません) を確かめます。
+新しい版があれば、GitHub の Releases から取得して SHA-256 と大きさを確かめ、再起動せずに切り替えます
+(検出を止めずに、裏で準備してから差し替えます)。
+
+- 起動したときは、前に取得したモデル (なければ `MODEL_PATH`) で動き出します。ネットワークがなくても動き出し、次に確かめるときに取り直します。
+- 取得できない・ハッシュが違う・`TARGET_CLASSES` のクラスがないモデルには切り替えず、今のモデルで検出を続けます (ログに警告を出します)。
+  例えば `["dog"]` のままだと、フンのモデルには切り替わりません。
+- タイルの分け方 (`DETECT_ROI`・`DETECT_TILE_*`) は `.env` の値を使います。モデルが勧める分け方 (poop-overhead は 4x2) は、ログに出します。
+- 取得したモデルは `MODEL_UPDATE_DIR` に置き、今の版と 1 つ前の版だけを残します (手で置いたモデルは消しません)。
+- 使っているモデルの名前・版・表示名は、ログと `/api/health` の `model` で分かります。
+- 版を固定したいときは `MODEL_UPDATE=off` にします (`MODEL_PATH` のモデルだけを使います)。
+- 一覧ファイルを確かめ続けるのは、カメラで監視しているときだけです (`--image`・`--video`・`--once` では、起動時のモデルを使い続けます)。
 
 ### IP カメラ (Tapo など) を使う
 
@@ -225,8 +252,7 @@ DETECT_TILE_ROWS=2
 
 ```bash
 pip install -e ".[server]"
-python training/export_onnx.py          # モデルがまだなければ
-cp .env.example .env                    # LINE / FCM と SERVER_API_TOKEN を設定
+cp .env.example .env                    # LINE / FCM と SERVER_API_TOKEN を設定 (モデルは同梱のものと自動更新)
 openssl rand -hex 24                    # SERVER_API_TOKEN に使う値を作る
 poopcam-server                          # http://127.0.0.1:8000 で起動 (--dry-run で通知なし)
 ```
@@ -334,7 +360,7 @@ python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web と
 | メソッド | パス | 内容 |
 |---|---|---|
 | GET | `/` | PWA |
-| GET | `/api/health` | 死活確認・検出対象クラス |
+| GET | `/api/health` | 死活確認・検出対象クラス・使っているモデル (`model`: `source` が `release` なら一覧ファイルの版で、`name`・`version`・`label` が入る。`MODEL_PATH` のモデルは `local`。ファイルのパスは出さない) |
 | POST | `/api/detect` | multipart の `image` (と `camera_id`) を受けて検出結果を返す |
 | WS | `/ws/detect?camera_id=..` | 最初に `{"token": ".."}` を送り、`{"ready": true}` の後は JPEG をバイナリで送ると 1 枚ごとに JSON で結果を返す |
 | GET | `/api/cameras` | サーバーにつないだカメラ (`RTSP_URL`) の一覧。なければ `{"cameras": []}` |
@@ -370,6 +396,7 @@ CI では、スキップしたテストがあると失敗にします。
 ```
 src/poopcam/         main.py (ラズパイのループ) / server.py (スマホ用 FastAPI) / pipeline.py (検出〜通知の共通処理)
                      camera.py / relay.py (カメラの映像を配る) / detector.py / storage.py / config.py / notify/
+                     model_manifest.py (一覧ファイル) / model_update.py (最新のモデルに切り替える)
 web-camera/          スマホ用 PWA (index.html / app.js / sw.js / manifest。設定・表示・計算は settings.js などに分けてある)
 training/            学習・ONNX エクスポート
 scripts/             ラズパイへのインストール・起動
