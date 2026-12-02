@@ -64,11 +64,13 @@ def build_detector(s: Settings) -> AnyDetector:
     if s.detect_roi is None and s.detect_tile_cols == 1 and s.detect_tile_rows == 1:
         return detector
     roi = tuple(s.detect_roi) if s.detect_roi else (0.0, 0.0, 1.0, 1.0)
-    logger.info("検出範囲=%s タイル=%dx%d (推論は 1 回の検出あたり %d 回)",
-                roi, s.detect_tile_cols, s.detect_tile_rows,
-                s.detect_tile_cols * s.detect_tile_rows)
+    tiles = s.detect_tile_cols * s.detect_tile_rows
+    full = s.detect_tile_full and tiles > 1
+    logger.info("検出範囲=%s タイル=%dx%d%s (推論は 1 回の検出あたり %d 回)",
+                roi, s.detect_tile_cols, s.detect_tile_rows, " + 範囲全体" if full else "",
+                tiles + full)
     return TiledDetector(detector, roi, s.detect_tile_cols, s.detect_tile_rows,
-                         s.detect_tile_overlap)
+                         s.detect_tile_overlap, full=s.detect_tile_full)
 
 
 def setup_logging(s: Settings) -> None:

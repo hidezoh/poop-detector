@@ -85,13 +85,13 @@
             <option value="webgpu">WebGPU (GPU)</option>
           </select>
         </label>
-        <label>ブラウザ内検出のタイル分割 (4K など大きな映像の小さなフン向け)
+        <label>ブラウザ内検出のタイル分割 (高い所に置いたカメラなど、画面の中で小さなフン向け。分けるときは全体も見る)
           <select name="tiles">
-            <option value="1x1">なし (画像全体を 1 回で)</option>
-            <option value="2x2">2x2 (推論 4 回)</option>
-            <option value="3x2">3x2 (推論 6 回)</option>
-            <option value="4x2">4x2 (推論 8 回)</option>
-            <option value="4x3">4x3 (推論 12 回)</option>
+            <option value="none">なし (画像全体を 1 回で。速い)</option>
+            <option value="2x2">2x2 + 全体 (推論 5 回)</option>
+            <option value="3x2">3x2 + 全体 (推論 7 回)</option>
+            <option value="4x2">4x2 + 全体 (推論 9 回。既定)</option>
+            <option value="4x3">4x3 + 全体 (推論 13 回)</option>
           </select>
         </label>
         <label>送信画像の長辺 (px)

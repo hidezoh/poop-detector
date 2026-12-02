@@ -42,10 +42,15 @@ test("保存がなければ既定値", () => {
 test("以前の既定 960 と、選べない値は直す (960 は「自動」、タイルと音は既定)", () => {
   const { s } = load({ maxSide: 960, tiles: "9x9", sound: "bogus", interval: 1, cameraId: "garden" });
   assert.equal(s.maxSide, "auto");
-  assert.equal(s.tiles, "1x1");
+  assert.equal(s.tiles, "4x2");
   assert.equal(s.sound, "zundamon");
   assert.equal(s.interval, 1);
   assert.equal(s.cameraId, "garden");
+});
+
+test("以前の既定のまま保存された「なし」(1x1) は、今の既定 (4x2) にする。今の「なし」はそのまま", () => {
+  assert.equal(load({ tiles: "1x1" }).s.tiles, "4x2");
+  assert.equal(load({ tiles: "none" }).s.tiles, "none");
 });
 
 test("選べる値はそのまま (文字列で保存されていても、長辺は数に戻す)", () => {
@@ -85,10 +90,10 @@ test("保存できなくても例外にしない", () => {
 
 test("値の正規化", () => {
   assert.deepEqual([640, "1280", 3840, 960, "auto", "x"].map(parseMaxSide), [640, 1280, 3840, "auto", "auto", "auto"]);
-  assert.deepEqual(["3x2", "4x3", "5x5", undefined].map(parseTiles), ["3x2", "4x3", "1x1", "1x1"]);
+  assert.deepEqual(["none", "3x2", "4x3", "5x5", undefined].map(parseTiles), ["none", "3x2", "4x3", "4x2", "4x2"]);
   assert.deepEqual(["siren", "off", "nope"].map(parseSound), ["siren", "off", "zundamon"]);
-  assert.deepEqual(tileOptions("4x2"), { cols: 4, rows: 2, overlap: 0.2 });
-  assert.deepEqual(tileOptions("1x1"), { cols: 1, rows: 1, overlap: 0.2 });
+  assert.deepEqual(tileOptions("4x2"), { cols: 4, rows: 2, overlap: 0.2, full: true }); // 分けるときは全体も見る
+  assert.deepEqual(tileOptions("none"), { cols: 1, rows: 1, overlap: 0.2, full: false });
 });
 
 test("設定の画面の入力から、保存する設定を作る", () => {
@@ -105,7 +110,7 @@ test("設定の画面の入力から、保存する設定を作る", () => {
   const odd = settingsFromForm(form({ ...base, cameraId: "  ", interval: "", tiles: "9x9", maxSide: "auto", sound: "x" }));
   assert.equal(odd.cameraId, "phone");
   assert.equal(odd.interval, 3);
-  assert.equal(odd.tiles, "1x1");
+  assert.equal(odd.tiles, "4x2");
   assert.equal(odd.maxSide, "auto");
   assert.equal(odd.sound, "zundamon");
   assert.equal(settingsFromForm(form({ ...base, interval: "0.5" })).interval, 1);

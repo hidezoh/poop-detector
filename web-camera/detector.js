@@ -61,9 +61,43 @@ export function tileWindows(width, height, cols = 1, rows = 1, overlap = 0.2) {
 }
 
 /**
+ * 検出に使う範囲 ([x1, y1, x2, y2] の配列)。タイル (tileWindows) に、full なら範囲全体を最後に足す。
+ * タイルに分けると、境目で切れた大きなフン (近くで撮ったもの) を見落とすことがあるので、全体も 1 回見る。
+ * タイルが 1 枚 (分けない) なら、それが範囲全体なので足さない。detector.py の detect_windows と同じ。
+ */
+export function detectWindows(width, height, { cols = 1, rows = 1, overlap = 0.2, full = false } = {}) {
+  const windows = tileWindows(width, height, cols, rows, overlap);
+  if (full && windows.length > 1) windows.push([0, 0, width, height]);
+  return windows;
+}
+
+// タイルの結果をまとめるとき、確信度の高い枠に、面積のこの割合より多くが含まれる枠は消す
+export const CONTAINED_THRESHOLD = 0.7;
+
+/**
+ * 確信度の高い順に見て、面積の threshold より多くが、先に残した枠に含まれる枠を消す。
+ * タイルの境目で切れた大きなフンは、タイルごとに一部分だけを見つけた小さな枠になる。大きさの違う枠どうしは
+ * IoU (nms) が小さく消えないので、小さい方の面積に対する重なりで比べる。detector.py の suppress_contained と同じ。
+ */
+export function suppressContained(dets, threshold = CONTAINED_THRESHOLD) {
+  const area = (b) => (b[2] - b[0]) * (b[3] - b[1]);
+  const keep = [];
+  for (const d of [...dets].sort((a, b) => b.confidence - a.confidence)) {
+    const a = d.box;
+    const inside = keep.some(({ box: b }) => {
+      const inter = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) *
+        Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+      return inter / Math.max(Math.min(area(a), area(b)), 1e-9) > threshold;
+    });
+    if (!inside) keep.push(d);
+  }
+  return keep;
+}
+
+/**
  * タイルごとの検出結果 (perTile[i] の box はタイル windows[i] の中の座標) を、元の画像の座標に戻して
- * まとめる。重なったタイルで同じものを 2 回見つけたときは、確信度の高い方だけ残す。
- * detector.py の TiledDetector と同じ手順。
+ * まとめる。重なったタイル (と範囲全体) で同じものを 2 回見つけたときは、確信度の高い方だけ残し、
+ * 境目で切れて一部分だけを見つけた枠も消す (suppressContained)。detector.py の TiledDetector と同じ手順。
  */
 export function mergeTiles(windows, perTile, iou) {
   const found = [];
@@ -76,7 +110,8 @@ export function mergeTiles(windows, perTile, iou) {
   const merged = [];
   for (const label of [...new Set(found.map((d) => d.label))].sort()) {
     const same = found.filter((d) => d.label === label);
-    for (const k of nms(same.map((d) => d.box), same.map((d) => d.confidence), iou)) merged.push(same[k]);
+    const kept = nms(same.map((d) => d.box), same.map((d) => d.confidence), iou).map((k) => same[k]);
+    merged.push(...suppressContained(kept));
   }
   return merged.sort((a, b) => b.confidence - a.confidence);
 }
@@ -254,7 +289,8 @@ export class BrowserDetector {
 
   /**
    * source (video / img / canvas) の 1 枚を検出する。box は source の座標。
-   * tiles ({ cols, rows, overlap }) を渡すと、タイルに分けて 1 枚ずつ推論する (既定は分けない)。
+   * tiles ({ cols, rows, overlap, full }) を渡すと、タイルに分けて 1 枚ずつ推論する (既定は分けない)。
+   * full なら、画像全体も 1 回推論する (detectWindows)。
    * 入力のバッファ (this.input) とセッションを共有しているので、推論は受け付けた順に 1 つずつ行う
    * (監視の停止・再開や画像の検出が、実行中の推論と重なっても混ざらないように)。
    */
@@ -276,11 +312,11 @@ export class BrowserDetector {
   /**
    * 4K など大きな画像の中の小さなフンは、全体を 640px に縮めると小さくなりすぎて見つからないので、
    * タイルに分けて、元の解像度に近い大きさでモデルに渡す (サーバーの TiledDetector と同じ)。
-   * 推論はタイルの数だけ行う。
+   * 推論はタイルの数 (full なら + 1) だけ行う。結果の grid は、画面にタイルの境目を描くのに使う。
    */
-  async _detect(source, sw, sh, { cols = 1, rows = 1, overlap = 0.2 } = {}) {
+  async _detect(source, sw, sh, { cols = 1, rows = 1, overlap = 0.2, full = false } = {}) {
     const started = performance.now();
-    const windows = tileWindows(sw, sh, cols, rows, overlap);
+    const windows = detectWindows(sw, sh, { cols, rows, overlap, full });
     // 動画やカメラは、タイルの推論を待つ間も先へ進む。全タイルを同じコマから切り出すため、先に元の大きさで
     // 1 枚に写しておく (Python の TiledDetector も、同じフレームの配列を分けている)
     let frame = source;
@@ -303,6 +339,7 @@ export class BrowserDetector {
       width: sw,
       height: sh,
       tiles: windows.length,
+      grid: { cols, rows, full: windows.length > cols * rows, windows: windows.slice(0, cols * rows) },
       inference_ms: Math.round(performance.now() - started),
       notified: [],
     };

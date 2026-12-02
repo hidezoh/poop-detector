@@ -21,7 +21,7 @@
 
 ```bash
 # 1. モデルと ONNX Runtime Web を用意する (web-camera/vendor/ ができる。Git 管理外)
-#    モデルは、Releases の poop-overhead v1 (天井の 4K カメラ向けに追加学習したもの) を、ハッシュを確かめて取得する
+#    モデルは、Releases の poop-overhead v1 (高い所に置いた 4K のカメラ向けに追加学習したもの) を、ハッシュを確かめて取得する
 python scripts/prepare_web.py
 shasum -a 256 web-camera/vendor/model.onnx   # 1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5
 

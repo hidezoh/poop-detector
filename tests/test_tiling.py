@@ -7,7 +7,14 @@ import numpy as np
 import pytest
 
 from poopcam.config import Settings
-from poopcam.detector import Detection, Detector, TiledDetector, tile_windows
+from poopcam.detector import (
+    Detection,
+    Detector,
+    TiledDetector,
+    detect_windows,
+    suppress_contained,
+    tile_windows,
+)
 from poopcam.main import build_detector
 
 
@@ -96,6 +103,47 @@ def test_merge_keeps_the_most_confident_duplicate():
         ("Poop", 0.8), ("Home", 0.7), ("Poop", 0.6)]
 
 
+def test_detect_windows_adds_the_whole_region_last_only_when_tiled():
+    tiles = tile_windows(3840, 2160, 4, 2, 0.2)
+    assert detect_windows(3840, 2160, 4, 2, 0.2) == tiles
+    assert detect_windows(3840, 2160, 4, 2, 0.2, full=True) == [*tiles, (0, 0, 3840, 2160)]
+    # 分けないなら、タイル 1 枚が範囲全体なので足さない
+    assert detect_windows(1280, 720, 1, 1, full=True) == [(0, 0, 1280, 720)]
+
+
+def test_full_also_runs_on_the_whole_region():
+    stub = BrightSpotDetector()
+    tiled = TiledDetector(stub, roi=(0.5, 0.0, 1.0, 1.0), cols=4, rows=2, full=True)
+    result = tiled.detect(frame_with_spot(1500, 600))
+    assert len(result) == 1 and result[0].box[:2] == (1500, 600)
+    assert len(stub.seen_shapes) == 9              # タイル 8 回 + 範囲全体 1 回
+    assert stub.seen_shapes[-1] == (1000, 1000)    # 最後は範囲 (右半分) 全体
+
+
+def test_a_large_object_cut_by_tiles_is_found_once_with_full():
+    # 境目をまたぐ大きなもの: タイルごとに一部分だけを見つけた枠は、
+    # 全体で見つけた枠に含まれるので消す
+    stub = BrightSpotDetector()
+    frame = frame_with_spot(700, 200, size=600)
+    result = TiledDetector(stub, cols=4, rows=2, full=True).detect(frame)
+    assert [d.box for d in result] == [(700, 200, 1300, 800)]
+
+
+def test_suppress_contained_drops_boxes_mostly_inside_a_more_confident_one():
+    whole = Detection("Poop", 0.9, (0, 0, 100, 100))
+    part = Detection("Poop", 0.6, (0, 0, 40, 100))        # 全体の枠の中の一部分: 消す
+    half_out = Detection("Poop", 0.8, (60, 0, 160, 100))  # 面積の 4 割しか重ならない: 残す
+    edge = Detection("Poop", 0.7, (160, 0, 190, 100))     # 隣に接するだけ: 残す
+    assert suppress_contained([part, whole, half_out, edge]) == [whole, half_out, edge]
+    # ちょうど 7 割は、しきい値 (0.7) を超えないので残す
+    seven = Detection("Poop", 0.5, (30, 0, 130, 100))     # half_out と 7 割重なる
+    assert suppress_contained([half_out, seven]) == [half_out, seven]
+    # 先に残すのは確信度の高い方。一部分の枠の確信度が高ければ、それを含む全体の枠のほうを消す
+    sure_part = Detection("Poop", 0.95, (0, 0, 40, 100))
+    assert suppress_contained([whole, sure_part]) == [sure_part]
+    assert suppress_contained([]) == []
+
+
 def test_properties_come_from_the_wrapped_detector():
     stub = BrightSpotDetector()
     tiled = TiledDetector(stub)
@@ -128,6 +176,10 @@ def test_build_detector_wraps_when_roi_or_tiles_are_set(monkeypatch):
     assert isinstance(detector, TiledDetector)
     assert detector.detector is stub
     assert (detector.roi, detector.cols, detector.rows) == ((0.1, 0.0, 0.9, 0.9), 3, 2)
+    assert detector.full is True                   # 既定は、範囲全体も見る (DETECT_TILE_FULL)
+    no_full = build_detector(Settings(_env_file=None, detect_tile_cols=3, detect_tile_rows=2,
+                                      detect_tile_full=False))
+    assert no_full.full is False
     # ROI だけ (タイル 1x1) でも包む
     only_roi = build_detector(Settings(_env_file=None, detect_roi=[0.0, 0.0, 0.5, 0.5]))
     assert isinstance(only_roi, TiledDetector)

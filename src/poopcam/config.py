@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     detect_tile_rows: int = Field(1, ge=1, le=6)
     # 隣り合うタイルの重なり (タイルの大きさに対する割合)
     detect_tile_overlap: float = Field(0.2, ge=0.0, le=0.5)
+    # タイルに分けるときに、範囲全体も 1 回推論する (推論が 1 回増える)。タイルの境目で切れる
+    # 大きなフン (近くで撮ったもの) も見つかる。ブラウザ内検出のタイル分割も同じ
+    detect_tile_full: bool = True
 
     # ---- ループ制御 ----
     detection_interval_sec: float = Field(1.0, gt=0)

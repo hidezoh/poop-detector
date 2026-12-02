@@ -22,10 +22,14 @@ export const backendName = (backend) => (backend === "webgpu" ? "WebGPU" : "WebA
 /** 枠に付けるラベル (表示名と確信度)。 */
 export const boxLabel = (d) => `${displayLabel(d.label)} ${(d.confidence * 100).toFixed(0)}%`;
 
-/** 検出の結果の 1 行 (件数・推論の時間と、往復の時間かブラウザ内の実行環境)。 */
+/** タイルの分け方 (ブラウザ内検出の結果の grid)。分けていなければ空。例: 「タイル 4x2 + 全体」 */
+export const tileText = (g) =>
+  (g && g.cols * g.rows > 1 ? `タイル ${g.cols}x${g.rows}${g.full ? " + 全体" : ""}` : "");
+
+/** 検出の結果の 1 行 (件数・推論の時間と、往復の時間か、ブラウザ内の実行環境とタイルの分け方)。 */
 export function metricsText(r, elapsedMs) {
   return r.local
-    ? `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms (${r.backend}${r.tiles > 1 ? `、タイル ${r.tiles}` : ""})`
+    ? `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms (${r.backend}、${tileText(r.grid) || "分割なし"})`
     : `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms / 往復 ${Math.round(elapsedMs)} ms`;
 }
 

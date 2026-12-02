@@ -10,10 +10,10 @@
 import { BrowserDetector, Gate } from "./detector.js";
 import {
   alertText, backendName, boxLabel, fileVideoStateText, finishText, imageResultText, isVideoFile,
-  metricsText, targetsText,
+  metricsText, targetsText, tileText,
 } from "./format.js";
 import {
-  boxToScreen, captureLongSide, labelPosition, nextCaptureSide, overlayTransform, scaledSize,
+  boxToScreen, captureLongSide, labelPosition, nextCaptureSide, overlayTransform, scaledSize, tileSeams,
 } from "./geometry.js";
 import { loadSettings, parseSound, saveSettings, settingsFromForm, tileOptions } from "./settings.js";
 import { playAlert } from "./sounds.js";
@@ -213,6 +213,7 @@ function drawOverlay() {
 
   // 位置と倍率の計算は geometry.js (video / img は object-fit: contain)
   const t = overlayTransform(w, h, mw, mh, r.width);
+  if (r.grid && r.grid.cols * r.grid.rows > 1) drawTileGuides(ctx, r, t);
   ctx.lineWidth = 3;
   ctx.font = "bold 15px system-ui, sans-serif";
   for (const d of r.detections) {
@@ -227,6 +228,45 @@ function drawOverlay() {
     ctx.fillStyle = "#1a1411";
     ctx.fillText(label, pos.x + 5, pos.y + 16);
   }
+}
+
+/**
+ * タイルに分けて検出したことが分かるように、隣り合うタイルが重なる帯と境目の点線、左下に分け方を描く。
+ * 線は、明るい床でも暗い床でも見えるように、暗い線の上に白い点線を重ねる。
+ */
+function drawTileGuides(ctx, r, t) {
+  ctx.save();
+  for (const { vertical, box } of tileSeams(r.grid.windows, r.grid.cols, r.width, r.height)) {
+    const s = boxToScreen(box, t);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.fillRect(s.x, s.y, s.w, s.h);
+    ctx.beginPath();
+    if (vertical) {
+      ctx.moveTo(s.x + s.w / 2, s.y);
+      ctx.lineTo(s.x + s.w / 2, s.y + s.h);
+    } else {
+      ctx.moveTo(s.x, s.y + s.h / 2);
+      ctx.lineTo(s.x + s.w, s.y + s.h / 2);
+    }
+    ctx.setLineDash([]);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.35)";
+    ctx.stroke();
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.stroke();
+  }
+  const area = boxToScreen([0, 0, r.width, r.height], t); // 映像が表示されている範囲
+  const text = tileText(r.grid);
+  ctx.font = "bold 13px system-ui, sans-serif";
+  const x = area.x + 6;
+  const y = area.y + area.h - 26;
+  ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
+  ctx.fillRect(x, y, ctx.measureText(text).width + 12, 20);
+  ctx.fillStyle = "#fff";
+  ctx.fillText(text, x + 6, y + 14);
+  ctx.restore();
 }
 
 window.addEventListener("resize", drawOverlay);

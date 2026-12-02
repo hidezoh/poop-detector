@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  BrowserDetector, Gate, letterboxInfo, mergeTiles, nms, postprocess, pyRound, rgbaToTensor, tileWindows,
+  BrowserDetector, Gate, detectWindows, letterboxInfo, mergeTiles, nms, postprocess, pyRound, rgbaToTensor,
+  suppressContained, tileWindows,
 } from "../../web-camera/detector.js";
 
 const parity = JSON.parse(readFileSync(new URL("./fixtures/parity.json", import.meta.url)));
@@ -53,8 +54,9 @@ test("pyRound: ちょうど .5 は偶数へ丸める (Python の round と同じ
 
 for (const c of parity.tiles) {
   const [w, h] = c.frame;
-  test(`タイルの分け方とまとめ方が Python 版と同じ (${w}x${h}、${c.cols}x${c.rows}、重なり ${c.overlap})`, () => {
-    const windows = tileWindows(w, h, c.cols, c.rows, c.overlap);
+  const full = c.full ? "、範囲全体も" : "";
+  test(`タイルの分け方とまとめ方が Python 版と同じ (${w}x${h}、${c.cols}x${c.rows}、重なり ${c.overlap}${full})`, () => {
+    const windows = detectWindows(w, h, c);
     assert.deepEqual(windows, c.windows);
     const got = mergeTiles(windows, c.per_tile, 0.45);
     assert.ok(c.expected.length < c.per_tile.flat().length, "重なりでまとめられるものがないと比べにならない");
@@ -66,6 +68,27 @@ for (const c of parity.tiles) {
     }
   });
 }
+
+test("detectWindows: 範囲全体は、タイルに分けたときだけ最後に足す", () => {
+  const tiles = tileWindows(3840, 2160, 4, 2, 0.2);
+  assert.deepEqual(detectWindows(3840, 2160, { cols: 4, rows: 2 }), tiles);
+  assert.deepEqual(detectWindows(3840, 2160, { cols: 4, rows: 2, full: true }), [...tiles, [0, 0, 3840, 2160]]);
+  assert.deepEqual(detectWindows(1280, 720, { full: true }), [[0, 0, 1280, 720]]); // 分けないなら足さない
+});
+
+test("suppressContained: 確信度の高い枠に、面積の 7 割より多くが含まれる枠を消す (detector.py と同じ例)", () => {
+  const d = (confidence, box) => ({ label: "Poop", confidence, box });
+  const whole = d(0.9, [0, 0, 100, 100]);
+  const part = d(0.6, [0, 0, 40, 100]); // 全体の枠の中の一部分: 消す
+  const halfOut = d(0.8, [60, 0, 160, 100]); // 面積の 4 割しか重ならない: 残す
+  const edge = d(0.7, [160, 0, 190, 100]); // 隣に接するだけ: 残す
+  assert.deepEqual(suppressContained([part, whole, halfOut, edge]), [whole, halfOut, edge]);
+  const seven = d(0.5, [30, 0, 130, 100]); // halfOut とちょうど 7 割重なる: 残す
+  assert.deepEqual(suppressContained([halfOut, seven]), [halfOut, seven]);
+  const surePart = d(0.95, [0, 0, 40, 100]); // 一部分の枠の確信度が高ければ、全体の枠のほうを消す
+  assert.deepEqual(suppressContained([whole, surePart]), [surePart]);
+  assert.deepEqual(suppressContained([]), []);
+});
 
 test("tileWindows: 大きさが 0 の画像は分けられない", () => {
   assert.throws(() => tileWindows(0, 10, 2, 2), /大きさが 0/);
