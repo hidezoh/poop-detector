@@ -511,6 +511,33 @@ def test_server_switches_in_the_background_and_health_shows_the_model(settings, 
     assert ".onnx" not in text and str(tmp_path) not in text
 
 
+def test_server_serves_the_switched_model_to_the_pwa(settings, tmp_path):
+    """PWA のブラウザ内検出には、サーバーが今使っているモデルを配る。差し替えたら替わる (#40)。"""
+    body = model_bytes("v2")
+    updater, _ = make_updater(settings, json_response(manifest(body)), FakeResponse(body))
+    pipeline = make_pipeline(updater.load_initial(), tmp_path)
+    # 起動したときの手元のモデル (MODEL_PATH) は、読み込んだときの SHA-256 を覚える
+    local_sha = sha256(settings.model_path.read_bytes())
+    assert updater.current.sha256 == local_sha
+    web = tmp_path / "web"
+    (web / "vendor" / "ort").mkdir(parents=True)
+
+    with TestClient(create_app(settings, pipeline, web, updater=updater)) as client:
+        deadline = time.monotonic() + 5
+        while (info := client.get("/vendor/model.json").json())["source"] != "release":
+            assert info["url"] == f"../api/model/local-{local_sha[:16]}.onnx"
+            assert time.monotonic() < deadline, "切り替わりません"
+            time.sleep(0.02)
+        assert info == {
+            "names": ["Home", "Poop"], "target_classes": ["Poop"], "source": "release",
+            "name": "poop-test", "version": 2, "label": "試験用 v2", "sha256": sha256(body),
+            "url": "models/poop-test-v2.onnx",
+        }
+        assert client.get("/vendor/models/poop-test-v2.onnx").content == body
+        # 前の手元のモデルは、もう配らない
+        assert client.get(f"/api/model/local-{local_sha[:16]}.onnx").status_code == 404
+
+
 def test_server_with_update_off_does_not_start_the_task(settings, tmp_path):
     off = settings.model_copy(update={"model_update": "off"})
     updater, session = make_updater(off)

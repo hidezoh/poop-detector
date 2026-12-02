@@ -4,6 +4,10 @@
 // src/poopcam/detector.py と同じ手順。変えたら tests/web/make_parity_fixture.py で固定データを作り直す。
 //
 // 準備: python scripts/prepare_web.py で web-camera/vendor/ に ONNX Runtime Web とモデルを置く。
+// モデルは vendor/model.json の url が指す (版ごとに URL が変わる。#40)。poopcam-server が配るときは、
+// サーバーが今使っているモデルを指す。
+
+import { authHeaders } from "./relay.js";
 
 export const INPUT_SIZE = 640;
 
@@ -223,7 +227,7 @@ export class Gate {
 
 const ORT_DIR = new URL("vendor/ort/", import.meta.url).href;
 
-/** モデル (vendor/model.json・model.onnx) が置かれていない (scripts/prepare_web.py を実行していない) ときのエラー。 */
+/** モデル (vendor/model.json とモデル) が置かれていない (scripts/prepare_web.py を実行していない) ときのエラー。 */
 export class ModelMissingError extends Error {
   constructor(url, why) {
     super(`${url} がありません (${why})`);
@@ -231,13 +235,31 @@ export class ModelMissingError extends Error {
   }
 }
 
+/** モデルを取るのにトークンが要る (サーバーが、一覧ファイルにない手元のモデルを使っている) ときのエラー。 */
+export class ModelTokenError extends Error {
+  constructor(url, hasToken) {
+    super(`${url} が 401 (${hasToken ? "トークンが違います" : "トークンが要ります"})`);
+    this.name = "ModelTokenError";
+    this.hasToken = hasToken;
+  }
+}
+
+/** 解放した検出器で検出しようとした (新しい版に差し替えた直後など)。新しい検出器でやり直す。 */
+export class DetectorReleasedError extends Error {
+  constructor() {
+    super("この検出器は解放しました");
+    this.name = "DetectorReleasedError";
+  }
+}
+
 /**
- * モデルの情報 (model.json: クラス名・知らせる対象・名前・版・SHA-256) を読む。
+ * モデルの情報 (model.json: クラス名・知らせる対象・名前・版・SHA-256・モデルの場所) を読む。
+ * 版が変わったことに気づけるように、毎回サーバーに取りに行く (cache: "no-store")。
  * ない (404)・JSON でない (静的ホスティングが、ないファイルの代わりに HTML を返した) ときは ModelMissingError。
  * 通信できないときなどは、そのままのエラー。
  */
 export async function fetchModelInfo(url, fetchImpl = globalThis.fetch) {
-  const res = await fetchImpl(url);
+  const res = await fetchImpl(url, { cache: "no-store" });
   if (res.status === 404) throw new ModelMissingError(url, 404);
   if (!res.ok) throw new Error(`${url} を読めません (${res.status})`);
   try {
@@ -245,6 +267,61 @@ export async function fetchModelInfo(url, fetchImpl = globalThis.fetch) {
   } catch {
     throw new ModelMissingError(url, "JSON ではありません");
   }
+}
+
+/**
+ * model.json の url (model.json の場所からの相対。版ごとに変わる) を、絶対 URL にする。
+ * url のない古い model.json は、以前の置き場所 (model.onnx) を指す。
+ * ほかのオリジンは読まない (外部から読まない決まり。COEP で読めもしない)。
+ */
+export function modelUrl(info, infoUrl, base = globalThis.location?.href) {
+  const from = new URL(infoUrl, base);
+  const url = new URL(typeof info?.url === "string" && info.url ? info.url : "model.onnx", from);
+  if (url.origin !== from.origin) throw new Error(`モデルの場所が、ほかのサイトを指しています: ${url.href}`);
+  return url;
+}
+
+/**
+ * 同じモデルか (版が変わっていないか) を見分ける鍵。SHA-256・場所・知らせる対象が同じなら同じとみなす
+ * (サーバーの TARGET_CLASSES を変えたときも、作り直す)。
+ */
+export const modelKey = (info) =>
+  JSON.stringify([info?.sha256 ?? null, info?.url ?? null, info?.target_classes ?? null]);
+
+/** バイト列の SHA-256 (16 進)。crypto.subtle がない (http の LAN など、secure context でない) ときは null。 */
+export async function sha256Hex(bytes) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const digest = new Uint8Array(await subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * model.json が指すモデルを取得し、SHA-256 が model.json と同じかを確かめる (組み合わせがずれていたら使わない)。
+ * サーバーの手元のモデル (api/ の下) を取るときだけ、トークンを Authorization ヘッダーで送る。
+ */
+export async function fetchModel(info, infoUrl, { token = "", fetchImpl = globalThis.fetch, base } = {}) {
+  const url = modelUrl(info, infoUrl, base);
+  const headers = /\/api\//.test(url.pathname) ? authHeaders(token) : {};
+  const res = await fetchImpl(url.href, { headers });
+  if (res.status === 401) throw new ModelTokenError(url.pathname, Boolean(token));
+  if (res.status === 404) throw new ModelMissingError(url.pathname, 404);
+  if (!res.ok) throw new Error(`モデルを取得できません (${res.status}): ${url.pathname}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (info?.sha256) {
+    const got = await sha256Hex(bytes);
+    if (got !== null && got !== info.sha256) {
+      throw new Error(`モデルが model.json と違います (SHA-256 ${got.slice(0, 12)}…、model.json は ${info.sha256.slice(0, 12)}…)`);
+    }
+  }
+  return bytes;
+}
+
+/** 試しの推論に使う、何も描いていない画像。 */
+function blankImage(size = 64) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  return c;
 }
 
 async function pickBackend(preferred) {
@@ -259,14 +336,15 @@ async function pickBackend(preferred) {
 export class BrowserDetector {
   /**
    * @param {object} o
-   * @param {string} o.modelUrl  poop.onnx の場所
-   * @param {string} o.namesUrl  クラス名などの JSON ({ names: [...], target_classes: [...] }。fetchModelInfo)
+   * @param {string} o.infoUrl  model.json の場所 (クラス名・知らせる対象・版・モデルの場所。fetchModelInfo)
+   * @param {object} [o.info]   読み込み済みの model.json (新しい版に気づいたとき。なければ infoUrl から読む)
+   * @param {string} [o.token]  サーバーの手元のモデル (api/ の下) を取るときのトークン
    * @param {"auto"|"wasm"|"webgpu"} o.backend
    * @param {(text: string) => void} o.onStatus 読み込みの進み具合を知らせる
    */
-  static async create({ modelUrl, namesUrl, backend = "auto", onStatus = () => {} }) {
+  static async create({ infoUrl, info = null, token = "", backend = "auto", onStatus = () => {} }) {
     onStatus("モデルの設定を読み込み中…");
-    const info = await fetchModelInfo(namesUrl);
+    info ??= await fetchModelInfo(infoUrl);
 
     const kind = await pickBackend(backend);
     onStatus(`ONNX Runtime (${kind === "webgpu" ? "WebGPU" : "WebAssembly"}) を読み込み中…`);
@@ -276,10 +354,7 @@ export class BrowserDetector {
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 
     onStatus("モデルをダウンロード中…");
-    const res = await fetch(modelUrl);
-    if (res.status === 404) throw new ModelMissingError(modelUrl, 404);
-    if (!res.ok) throw new Error(`モデルを取得できません (${res.status}): ${modelUrl}`);
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    const bytes = await fetchModel(info, infoUrl, { token });
 
     onStatus("モデルを準備中…");
     let session;
@@ -311,6 +386,7 @@ export class BrowserDetector {
     this.ctx = this.canvas.getContext("2d", { willReadFrequently: true });
     this.input = new Float32Array(3 * INPUT_SIZE * INPUT_SIZE);
     this.idle = Promise.resolve(); // 受け付けた推論がすべて終わると解決する
+    this.released = false;
   }
 
   /**
@@ -321,16 +397,36 @@ export class BrowserDetector {
    * (監視の停止・再開や画像の検出が、実行中の推論と重なっても混ざらないように)。
    */
   detect(source, sw, sh, tiles = {}) {
-    const run = this.idle.then(() => this._detect(source, sw, sh, tiles));
-    this.idle = run.then(() => {}, () => {}); // 失敗しても次の推論は行う
+    if (this.released) return Promise.reject(new DetectorReleasedError());
+    return this.exclusive(() => this._detect(source, sw, sh, tiles));
+  }
+
+  /**
+   * 受け付けた推論が終わってから fn を行い、fn が終わるまで次の推論を始めない (fn が失敗しても、次の推論は行う)。
+   * 新しい版の試しの推論 (check) を、今の版の推論と重ねないために使う。ONNX Runtime Web は、2 つのセッションの
+   * 推論を同時に行えない (WebGPU では「Session already started」で失敗する)。
+   */
+  exclusive(fn) {
+    const run = this.idle.then(fn);
+    this.idle = run.then(() => {}, () => {});
     return run;
   }
 
   /**
-   * セッションが持つ WebAssembly / GPU のメモリを解放する。実行中の推論は終わるまで待つ。
-   * 解放したあとの detect() は失敗するので、新しい BrowserDetector を作り直すこと。
+   * 1 回試しに推論する (失敗したら例外)。入力の大きさが固定のモデル (例: 320) などは、セッションは作れても、
+   * 推論のときに初めて失敗する。新しい版に差し替える前に確かめる (サーバーの model_update.try_inference と同じ)。
+   */
+  async check(source = blankImage()) {
+    await this.detect(source, source.width, source.height);
+  }
+
+  /**
+   * セッションが持つ WebAssembly / GPU のメモリを解放する。受け付けた推論は終わるまで待つ。
+   * 呼んだあとの detect() は DetectorReleasedError で失敗するので、新しい BrowserDetector を使うこと。
    */
   async release() {
+    if (this.released) return;
+    this.released = true; // 先に印を付ける (解放を待つ間に、新しい推論を受け付けない)
     await this.idle;
     await this.session.release();
   }

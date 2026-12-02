@@ -7,7 +7,8 @@ import {
   CONNECTING_TEXT, MODEL_MISSING_NOTE, MODEL_MISSING_TEXT, NO_SERVER_CAMERA_TEXT, PREPARING_TEXT, RELAY_CHECKING_TEXT,
   SERVER_LOST_TEXT, TOKEN_NEEDED_TEXT, TOKEN_WRONG_TEXT,
   alertText, backendName, boxLabel, detailRows, displayLabel, fileVideoStateText, finishText, formatTime, foundText,
-  frameErrorText, frameText, idleText, imageResultText, isVideoFile, labelText, modelText, placeHintText,
+  frameErrorText, frameText, idleText, imageResultText, isVideoFile, labelText, modelCheckText, modelLineText, modelText,
+  placeHintText,
   placeholderText, reconnectingText, relayUnavailableText, resultText, silencedText, sourceHintText, stopAlarmText,
   targetsText, tileText, watchingText,
 } from "../../web-camera/format.js";
@@ -83,14 +84,20 @@ test("detailRows: このスマホの中は、実行環境・タイル・推論�
   assert.deepEqual(rows.slice(-2), [["最後のエラー", "vendor/model.onnx がありません (404)"], ["開発者向け", MODEL_MISSING_NOTE]]);
 });
 
-test("detailRows: サーバーは、通信 (WebSocket / HTTP)・推論と往復の時間。モデルは出さない (サーバーのモデルは分からない)", () => {
+test("detailRows: サーバーは、通信 (WebSocket / HTTP)・サーバーのモデル (/api/health)・推論と往復の時間", () => {
   const result = { local: false, inference_ms: 33.4, elapsedMs: 281.6, detections: [], width: 960, height: 540 };
-  const model = { source: "release", name: "poop-overhead", version: 1, sha256: "ab" };
-  assert.deepEqual(detailRows({ place: "server", transport: "ws", server: "つながっています", model, result }), [
+  const model = { source: "release", name: "poop-overhead", version: 1, sha256: "ab" }; // このスマホのモデルは出さない
+  const serverModel = { source: "release", name: "poop-overhead", version: 2, label: "高い所に置いたカメラ向け" };
+  const modelCheck = "12:00:00 に確認 (新しい版はありません)";
+  assert.deepEqual(detailRows({
+    place: "server", transport: "ws", server: "つながっています", model, serverModel, modelCheck, result,
+  }), [
     ["検出する場所", "サーバー"],
     ["映像", "サーバーに送ります"],
     ["サーバー", "つながっています"],
     ["通信", "WebSocket"],
+    ["モデル", "poop-overhead v2"],
+    ["モデルの確認", modelCheck],
     ["推論", "33.4 ms"],
     ["往復", "282 ms"],
     ["検出", "0 件"],
@@ -141,6 +148,45 @@ test("modelText: vendor/model.json にある分だけ (名前・版・SHA-256 �
   assert.equal(modelText({ source: "local", name: null, version: null, sha256: sha }), "手元で用意したモデル (SHA-256 1dff294f35c9)");
   assert.equal(modelText({ names: ["Home", "Poop"], target_classes: ["Poop"] }), null); // 以前の model.json
   assert.equal(modelText(null), null);
+});
+
+test("modelLineText: 使っている AI を、表示名と版で出す (#43 の 2)", () => {
+  const release = { source: "release", name: "poop-overhead", version: 1, label: "高い所に置いたカメラ向け" };
+  assert.equal(modelLineText(release), "使っている AI: 高い所に置いたカメラ向け (第\u00a01\u00a0版)");
+  // 新しい版に切り替わったら (#40)、版の表示も変わる
+  assert.equal(modelLineText({ ...release, version: 2 }), "使っている AI: 高い所に置いたカメラ向け (第\u00a02\u00a0版)");
+  // サーバーの /api/health の model も同じ形 (SHA-256 はない)
+  assert.equal(modelLineText({ source: "release", name: "poop-overhead", version: 3, label: "高い所に置いたカメラ向け" }),
+    "使っている AI: 高い所に置いたカメラ向け (第\u00a03\u00a0版)");
+  // 表示名がなければ名前で。版がなければ版を出さない
+  assert.equal(modelLineText({ source: "release", name: "poop-overhead", version: 1 }), "使っている AI: poop-overhead (第\u00a01\u00a0版)");
+  assert.equal(modelLineText({ source: "release", label: "高い所に置いたカメラ向け" }), "使っている AI: 高い所に置いたカメラ向け");
+  // 一覧ファイルにない手元のモデルは、ファイル名・パスを出さない
+  const local = { source: "local", name: null, version: null, label: null, sha256: "ab", url: "models/local-0123.onnx" };
+  assert.equal(modelLineText(local), "手元で用意した AI を使っています");
+  // 分からない (以前の model.json・以前のサーバー) ときは出さない
+  assert.equal(modelLineText({ names: ["Home", "Poop"], target_classes: ["Poop"] }), "");
+  assert.equal(modelLineText(null), "");
+  // 版の中は、改行しない空白 (狭い画面で「(第 1 版)」の途中で切れない)
+  assert.equal(modelLineText(release).replaceAll("\u00a0", " "), "使っている AI: 高い所に置いたカメラ向け (第 1 版)");
+  // 専門用語 (ONNX・SHA-256・ファイル名) を出さない
+  for (const text of [modelLineText(release), modelLineText(local)]) {
+    assert.doesNotMatch(text, /onnx|SHA|vendor|model\.json|poop-overhead/i);
+  }
+});
+
+test("modelCheckText: 新しい版を確かめた結果 (「詳しく」)", () => {
+  const now = new Date(2026, 11, 2, 12, 0, 0);
+  const t = now.toLocaleTimeString();
+  const info = { source: "release", name: "poop-overhead", version: 2, sha256: "1dff294f35c97038045c41cd033d449b" };
+  assert.equal(modelCheckText("latest", { now }), `${t} に確認 (新しい版はありません)`);
+  assert.equal(modelCheckText("preparing", { now, info }), `${t} に新しい版 (poop-overhead v2 (SHA-256 1dff294f35c9)) を見つけ、準備しています`);
+  assert.equal(modelCheckText("ready", { now, info }), `${t} に新しい版 (poop-overhead v2 (SHA-256 1dff294f35c9)) を準備しました。次の検出から使います`);
+  assert.equal(modelCheckText("switched", { now, info }), `${t} に新しい版 (poop-overhead v2 (SHA-256 1dff294f35c9)) に切り替えました`);
+  assert.equal(modelCheckText("failed", { now, error: "404" }), `${t} に新しい版を読み込めませんでした。今の版で続けます (404)`);
+  assert.equal(modelCheckText("unreachable", { now, error: "Failed to fetch" }), `${t} に確かめられませんでした。今の版で続けます (Failed to fetch)`);
+  assert.equal(modelCheckText("server", { now }), `${t} にサーバーのモデルを確認`);
+  assert.equal(modelCheckText("preparing", { now, info: {} }), `${t} に新しい版 (名前なし) を見つけ、準備しています`);
 });
 
 test("alertText: 選んだ動画はコマの再生位置で、カメラは時刻と「検出 / 通知」で書く", () => {

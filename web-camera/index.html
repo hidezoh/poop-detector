@@ -28,9 +28,11 @@
     <!-- 見えている間は鳴らし続ける。鳴っている間だけ出す (床の近くに置いたスマホでも押しやすい大きさ) -->
     <button id="stopAlarm" type="button" hidden>🔕 音を止める</button>
 
-    <!-- 状態表示: どこで見張っているか (専門用語を使わない)・結果・知らせ。技術的な情報は「詳しく」の中だけ -->
+    <!-- 状態表示: どこで見張っているか (専門用語を使わない)・使っている AI・結果・知らせ。技術的な情報は「詳しく」の中だけ -->
     <section id="status">
       <div id="stateRow"><span id="dot" class="dot idle"></span><span id="state" aria-live="polite">停止中</span></div>
+      <!-- 使っている AI の表示名と版 (新しい版に切り替わったら変わる)。分からないときは出さない -->
+      <div id="model"></div>
       <div id="result">—</div>
       <div id="last" aria-live="polite"></div>
       <details id="details">

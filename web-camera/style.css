@@ -106,6 +106,9 @@ label.button {
 #stateRow { display: flex; align-items: flex-start; }
 #state { flex: 1; min-width: 0; }
 
+/* 使っている AI。状態の文の下に、少し小さく出す (幅 360px で 1 行に収まるように、結果の行と同じく字下げしない) */
+#model { color: var(--muted); font-size: 13px; }
+#model:empty { display: none; }
 #result, #last { color: var(--muted); font-variant-numeric: tabular-nums; }
 #last.alert { color: var(--danger); font-weight: 700; }
 #last:empty { display: none; }

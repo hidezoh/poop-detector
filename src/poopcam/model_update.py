@@ -153,7 +153,10 @@ class ModelUpdater:
         path = Path(self.settings.model_path)
         if not self.enabled or path.exists():
             detector = self._build(self.settings, path)
-            self.current = ModelInfo("local", file=path, names=_class_names(detector))
+            # SHA-256 は、読み込んだときのものを覚える。サーバーが PWA に配るモデルが、使っている
+            # モデルと同じかを確かめるため (読み込んだあとにファイルを置き換えても、配らない)
+            self.current = ModelInfo("local", file=path, names=_class_names(detector),
+                                     sha256=_sha256_or_none(path))
             return detector
         log.warning("MODEL_PATH のモデル (%s) も、前に取得したモデルもないので、"
                     "一覧ファイルの版を取得します", path)
@@ -406,6 +409,13 @@ def try_inference(detector: Any, input_size: int) -> None:
 
 def _class_names(detector: Any) -> tuple[str, ...]:
     return tuple(getattr(detector, "class_names", None) or ())
+
+
+def _sha256_or_none(path: Path) -> str | None:
+    try:
+        return file_sha256(path)
+    except OSError:
+        return None
 
 
 def _info_to_entry(info: ModelInfo) -> dict[str, Any]:

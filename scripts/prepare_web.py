@@ -8,10 +8,17 @@
   取得し、SHA-256 と大きさを確かめる。クラス名も一覧ファイルから読む (onnxruntime がなくても動く。
   あれば、ONNX のメタデータのクラス名と同じかも確かめる)。
   --model で、手元のモデル (src/poopcam/models/poop.onnx など) を使える (クラス名は ONNX から読む)。
-- model.json に、クラス名・知らせる対象と、モデルの名前・版・表示名・SHA-256 を書き出す
-  (ブラウザは ONNX のメタデータを読めず、版も見分けられないため。書式は docs/publish-model.md)。
+- モデルは vendor/models/<name>-v<version>.onnx に置く
+  (手元のモデルは local-<SHA-256 の先頭>.onnx)。版ごとに URL を変え、model.json とモデルの
+  組み合わせがずれないようにする (#40)。前の版は消す。
+- model.json に、クラス名・知らせる対象と、モデルの名前・版・表示名・SHA-256・モデルの場所 (url)
+  を書き出す (ブラウザは ONNX のメタデータを読めず、版も見分けられないため。
+  書式は docs/publish-model.md)。
 - vendor/ は 30MB を超えるので Git には入れない (.gitignore 済み)。
-  静的ホスティングに載せる前に実行する。
+  静的ホスティングに載せる前に実行する。poopcam-server は、vendor/ のうち ONNX Runtime Web (ort/)
+  だけを使い、モデルはサーバーが使っているものを配る (vendor/ のモデルは配らない)。
+- 手元のモデル (--model) は、手元で静的に配って試すためのもの。公開用のフォルダ
+  (deploy/cloudflare/build-site.sh) には入れられない (家の映像から作ったモデルを公開しないため)。
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from poopcam.model_manifest import (  # noqa: E402
     DownloadError,
     ManifestError,
     ModelManifest,
+    browser_file_name,
     download,
     file_sha256,
     load_manifest,
@@ -46,6 +54,8 @@ VENDOR = ROOT / "web-camera" / "vendor"
 MANIFEST = ROOT / "models" / "latest.json"
 # --model で手元のモデルを使うときの、知らせる対象の既定
 LOCAL_DEFAULT_TARGET = ["Poop"]
+# モデルを置く場所 (vendor/ の下)。model.json の url は、ここからの相対 (models/<ファイル名>)
+MODELS_DIR = "models"
 
 ORT_VERSION = "1.22.0"
 ORT_BASE = f"https://cdn.jsdelivr.net/npm/onnxruntime-web@{ORT_VERSION}/dist/"
@@ -72,19 +82,17 @@ def fetch_ort(vendor: Path, session: requests.Session) -> None:
         download(ORT_BASE + name, dest, digest, session=session)
 
 
-def fetch_release_model(vendor: Path, manifest: ModelManifest, session: requests.Session) -> Path:
+def fetch_release_model(dest: Path, manifest: ModelManifest, session: requests.Session) -> Path:
     """一覧ファイルの版を取得し、そのファイルを返す。
 
-    vendor/model.onnx がすでに同じ版なら、取得せずにそれを返す。違えば vendor/model.onnx.new に
-    取得する (確かめ終わるまで、今の model.onnx を置き換えない)。
+    dest (vendor/models/<name>-v<version>.onnx) がすでに同じ版なら、取得せずにそれを返す。違えば
+    <dest>.new に取得する (確かめ終わるまで、dest を置き換えない)。
     """
-    dest = vendor / "model.onnx"
-    file_name = manifest.url.rsplit("/", 1)[-1]
     if dest.exists() and file_sha256(dest) == manifest.sha256:
-        print(f"  済み  {file_name}")
+        print(f"  済み  {dest.name}")
         return dest
-    print(f"  取得  {file_name}")
-    staged = vendor / "model.onnx.new"
+    print(f"  取得  {manifest.url.rsplit('/', 1)[-1]} → {dest.name}")
+    staged = dest.with_name(dest.name + ".new")
     download(manifest.url, staged, manifest.sha256, size=manifest.size, session=session)
     return staged
 
@@ -123,6 +131,28 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def remove_old_models(vendor: Path, keep: Path) -> None:
+    """keep のほかのモデル (前の版と、以前の置き場所 vendor/model.onnx) を消す。
+
+    前の版を残すと、公開用のフォルダ (build-site.sh) と静的ホスティングに、使わないモデルが残る。
+    """
+    old = [vendor / "model.onnx", vendor / "model.onnx.new"]
+    models = vendor / MODELS_DIR
+    if models.is_dir():
+        old += [p for p in models.iterdir() if p.is_file() and p.name != keep.name]
+    for p in old:
+        if p.exists():
+            p.unlink()
+            print(f"  消去  {p.relative_to(vendor)} (前の版)")
+
+
+def copy_atomic(src: Path, dest: Path) -> None:
+    """dest に写す。途中で止まっても、壊れた dest を残さない。"""
+    tmp = dest.with_name(dest.name + ".part")
+    shutil.copy2(src, tmp)
+    tmp.replace(dest)
+
+
 def prepare_model(
     vendor: Path,
     *,
@@ -131,13 +161,15 @@ def prepare_model(
     target: list[str] | None = None,
     session: requests.Session | None = None,
 ) -> dict[str, Any]:
-    """vendor/model.onnx と vendor/model.json を作り、model.json に書いた中身を返す。
+    """vendor/models/<ファイル名> と vendor/model.json を作り、model.json に書いた中身を返す。
 
     model を省略すると、一覧ファイルの版を取得する。target を省略すると、一覧ファイルの
     target_classes (手元のモデルでは Poop) にする。
+    モデルを置いてから model.json を書き換え、そのあとで前の版を消す (途中で止まっても、
+    model.json がないファイルを指さないように)。
     """
-    vendor.mkdir(parents=True, exist_ok=True)
-    dest = vendor / "model.onnx"
+    models = vendor / MODELS_DIR
+    models.mkdir(parents=True, exist_ok=True)
     if model is None:
         manifest = load_manifest(manifest_path)
         print(f"モデル {manifest.name} v{manifest.version} ({manifest.label}。一覧ファイル "
@@ -145,13 +177,14 @@ def prepare_model(
         names = list(manifest.names)
         targets = target or list(manifest.target_classes)
         check_targets(targets, names)  # 取得する前に断る
-        fetched = fetch_release_model(vendor, manifest, session or requests.Session())
+        dest = models / browser_file_name(manifest.name, manifest.version, manifest.sha256)
+        fetched = fetch_release_model(dest, manifest, session or requests.Session())
         try:
             check_onnx_names(fetched, names)
             if fetched != dest:
                 fetched.replace(dest)
         finally:
-            # 確かめられなかったときは、今の model.onnx と model.json をそのまま残す
+            # 確かめられなかったときは、今のモデルと model.json をそのまま残す
             if fetched != dest:
                 fetched.unlink(missing_ok=True)
         info = {
@@ -163,6 +196,7 @@ def prepare_model(
             "label": manifest.label,
             "sha256": manifest.sha256,
             "recommended": manifest.recommended,
+            "url": f"{MODELS_DIR}/{dest.name}",
         }
     else:
         names = class_names(model)
@@ -170,8 +204,10 @@ def prepare_model(
             raise SystemExit("--model のクラス名を読むには onnxruntime が要ります")
         targets = target or LOCAL_DEFAULT_TARGET
         check_targets(targets, names)
-        if model.resolve() != dest.resolve():
-            shutil.copy2(model, dest)
+        sha256 = file_sha256(model)
+        dest = models / browser_file_name(None, None, sha256)
+        if not (dest.exists() and file_sha256(dest) == sha256):
+            copy_atomic(model, dest)
         # 手元のモデルは一覧ファイルにないので、名前・版・表示名を持たない (パスも書かない)
         info = {
             "names": names,
@@ -180,10 +216,12 @@ def prepare_model(
             "name": None,
             "version": None,
             "label": None,
-            "sha256": file_sha256(dest),
+            "sha256": sha256,
             "recommended": None,
+            "url": f"{MODELS_DIR}/{dest.name}",
         }
     write_json(vendor / "model.json", info)
+    remove_old_models(vendor, dest)
     return info
 
 
@@ -209,8 +247,12 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(str(e)) from e
     label = (f"{info['name']} v{info['version']} (Releases)" if info["source"] == "release"
              else args.model.name)
-    print(f"モデル {label} → {VENDOR / 'model.onnx'}  クラス {info['names']}  "
+    print(f"モデル {label} → {VENDOR / info['url']}  クラス {info['names']}  "
           f"対象 {info['target_classes']}")
+    if info["source"] == "local":
+        print("  手元のモデルは、手元で静的に配って試すためのものです。公開用のフォルダ "
+              "(deploy/cloudflare/build-site.sh) には入れられず、poopcam-server も配りません "
+              "(サーバーは、サーバーが使っているモデルを配ります)")
 
 
 if __name__ == "__main__":

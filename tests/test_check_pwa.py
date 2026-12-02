@@ -21,6 +21,9 @@ import check_pwa  # noqa: E402
 MODEL = b"fake-onnx-model"
 DIGEST = hashlib.sha256(MODEL).hexdigest()
 SW = b"const VERSION = 'v99';\n"
+# 版ごとに変える、モデルの場所 (vendor/ からの相対。model.json の url)
+MODEL_URL = "models/poop-test-v3.onnx"
+MODEL_PATH = f"vendor/{MODEL_URL}"
 HEADERS_FILE = (
     b"# comment\n"
     b"/*\n"
@@ -61,7 +64,7 @@ def exp(exp_files):
 def model_json(**override):
     info = {"names": ["Home", "Poop"], "target_classes": ["Poop"], "source": "release",
             "name": "poop-test", "version": 3, "label": "試験用", "sha256": DIGEST,
-            "recommended": {}}
+            "recommended": {}, "url": MODEL_URL}
     info.update(override)
     return json.dumps(info).encode()
 
@@ -69,7 +72,7 @@ def model_json(**override):
 def site_files(**override):
     files = {
         "vendor/model.json": model_json(),
-        "vendor/model.onnx": MODEL,
+        MODEL_PATH: MODEL,
         "sw.js": SW,
         check_pwa.WASM: b"\0asm",
         "_headers": HEADERS_FILE,
@@ -127,7 +130,7 @@ def remote_routes(**override):
     routes = {
         "": FakeResponse(200, b"<html>", GOOD_HEADERS),
         "vendor/model.json": FakeResponse(200, model_json(), GOOD_HEADERS),
-        "vendor/model.onnx": FakeResponse(200, MODEL, GOOD_HEADERS),
+        MODEL_PATH: FakeResponse(200, MODEL, GOOD_HEADERS),
         "sw.js": FakeResponse(200, SW, GOOD_HEADERS),
         check_pwa.WASM: FakeResponse(200, b"", {**GOOD_HEADERS,
                                                  "content-type": "application/wasm"}),
@@ -173,10 +176,13 @@ def test_dir_all_ok(tmp_path, exp):
     ({"vendor/model.json": model_json(sha256="0" * 64)}, "sha256"),
     ({"vendor/model.json": model_json(source="local")}, "source 'local'"),
     ({"vendor/model.json": b"not json"}, "JSON のオブジェクトではありません"),
-    ({"vendor/model.onnx": b"other-model"}, "/vendor/model.onnx の SHA-256"),
+    ({MODEL_PATH: b"other-model"}, f"/{MODEL_PATH} の SHA-256"),
+    # 以前の置き場所 (vendor/model.onnx) や、ほかの版を指す model.json
+    ({"vendor/model.json": model_json(url=None)}, "url None"),
+    ({"vendor/model.json": model_json(url="models/poop-test-v2.onnx")}, "url 'models/poop-test-v2"),
     ({"sw.js": b"const VERSION = 'v98';\n"}, "/sw.js が手元"),
     ({"_headers": b"/*\n  A: 1\n"}, "/_headers が"),
-    ({"vendor/model.onnx": None}, "/vendor/model.onnx が 404"),
+    ({MODEL_PATH: None}, f"/{MODEL_PATH} が 404"),
     ({check_pwa.WASM: None}, "ort-wasm-simd-threaded.wasm が 404"),
     ({"_headers": None}, "/_headers が 404"),
 ])
@@ -245,7 +251,7 @@ def test_retry_until_new_version(exp, capsys):
 def test_retry_gives_up(exp):
     sleeps = []
     site = check_pwa.UrlSite(SECRET_URL, FakeSiteSession(remote_routes(
-        **{"vendor/model.onnx": FakeResponse(200, b"old-model")})))
+        **{MODEL_PATH: FakeResponse(200, b"old-model")})))
     assert not check_pwa.check_with_retry(site, exp, attempts=3, interval=1, sleep=sleeps.append)
     assert sleeps == [1, 1]
 
@@ -284,7 +290,7 @@ def test_main_dir(monkeypatch, tmp_path, exp_files):
     site = make_dir(tmp_path / "site", site_files())
     assert check_pwa.main(["--dir", str(site), "--manifest",
                            str(exp_files["manifest_path"])]) == 0
-    make_dir(site, {"vendor/model.onnx": b"other"})
+    make_dir(site, {MODEL_PATH: b"other"})
     assert check_pwa.main(["--dir", str(site), "--manifest",
                            str(exp_files["manifest_path"])]) == 1
 

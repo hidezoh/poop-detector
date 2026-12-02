@@ -9,15 +9,19 @@
 // - カメラ (getUserMedia) は HTTPS か localhost でしか使えない
 // - 設定の「映像」で「サーバーにつないだカメラ」(Tapo など) を選ぶと、カメラの代わりに、サーバーから
 //   検出の間隔ごとに 1 コマ受け取り (api/frame。relay.js)、このスマホの中で検出する (LINE / FCM には送らない)
+// - このスマホの中で検出するモデルは、監視を始めるときと 1 時間ごとに vendor/model.json を取り直し、版が
+//   変わっていたら、裏で新しい版を準備して、次の推論の前に差し替える (#40)。状態の欄に「使っている AI」を出す
 
 import { Alarm, RINGING, SILENCED, clearSecFor, targetLabels } from "./alarm.js";
-import { BrowserDetector, Gate, ModelMissingError, fetchModelInfo } from "./detector.js";
 import {
-  CONNECTING_TEXT, MODEL_MISSING_NOTE, MODEL_MISSING_TEXT, PREPARING_TEXT, RELAY_CHECKING_TEXT, SERVER_LOST_TEXT,
-  TOKEN_NEEDED_TEXT, TOKEN_WRONG_TEXT,
+  BrowserDetector, DetectorReleasedError, Gate, ModelMissingError, ModelTokenError, fetchModelInfo, modelKey,
+} from "./detector.js";
+import {
+  CONNECTING_TEXT, MODEL_MISSING_NOTE, MODEL_MISSING_TEXT, MODEL_TOKEN_NOTE, PREPARING_TEXT, RELAY_CHECKING_TEXT,
+  SERVER_LOST_TEXT, TOKEN_NEEDED_TEXT, TOKEN_WRONG_TEXT,
   alertText, backendName, boxLabel, detailRows, fileVideoStateText, finishText, foundText, frameErrorText, idleText,
-  imageResultText, isVideoFile, placeHintText, placeholderText, reconnectingText, relayUnavailableText, resultText,
-  silencedText, sourceHintText, stopAlarmText, targetsText, tileText, watchingText,
+  imageResultText, isVideoFile, modelCheckText, modelLineText, placeHintText, placeholderText, reconnectingText,
+  relayUnavailableText, resultText, silencedText, sourceHintText, stopAlarmText, targetsText, tileText, watchingText,
 } from "./format.js";
 import {
   boxToScreen, captureLongSide, labelPosition, nextCaptureSide, overlayTransform, scaledSize, tileSeams,
@@ -43,8 +47,10 @@ const serverSourceOption = sourceSelect.querySelector('option[value="server"]');
 const MIN_HITS = 1;
 const VIBRATION = [200, 100, 200];
 const VIBRATION_SEC = 0.5;
-const MODEL_URL = "vendor/model.onnx";
-const NAMES_URL = "vendor/model.json";
+// ブラウザ内検出のモデルの情報 (クラス名・版・SHA-256・モデルの場所)。モデルの URL は版ごとに変わる (#40)
+const MODEL_INFO_URL = "vendor/model.json";
+// 新しい版のモデルがないかを確かめる間隔 (監視を始めるときにも確かめる)
+const MODEL_CHECK_SEC = 3600;
 
 let settings = loadSettings();
 let running = false;
@@ -73,13 +79,18 @@ let serverless = false;   // 検出サーバーがない (静的ホスティン�
 let serverDown = false;
 let detectorPromise = null;
 let detectorReady = false; // 検出器を読み込み終えた (「AI を準備しています」を出さない)
+let detectorGen = 0;       // 検出器を捨てるたびに増やす (準備している途中の新しい版も使わない)
+let nextDetector = null;   // 裏で準備した新しい版の検出器。次の推論の前 (getDetector) に差し替える
+let modelCheck = null;     // 新しい版を確かめている間の Promise (同時に 2 つ確かめない)
+let modelCheckedAt = null; // 最後に確かめた時刻 (performance.now())
 let audioCtx = null;
 // 見えている間、音を鳴らし続ける (監視・選んだ動画を始めるたびに作り直す)
 let alarm = null;
 let serverTargets = null; // サーバーの対象のクラス (/api/health の target_classes)
 let soundError = false;   // 鳴らせなかったことを、1 回だけ表示する
 let targetsLine = "—";    // 結果の行に、監視していないときに出す「見つけるもの」
-let modelInfo = null;     // ブラウザ内検出のモデル (vendor/model.json)
+let modelInfo = null;     // ブラウザ内検出のモデル (読み込んだ検出器の vendor/model.json。読み込む前は最新のもの)
+let serverModel = null;   // サーバーのモデル (/api/health の model)
 // サーバーにつないだカメラの映像で監視している間は、コマを取る場所 (api/frame)。それ以外は null
 let relayFrom = null;
 let lastSeq = null;       // 最後に検出したコマの番号 (X-Frame-Seq)。同じ番号のコマは検出し直さない
@@ -103,44 +114,160 @@ const useBrowser = () => place() !== "server";
 /** 監視で見張る場所。「映像」がサーバーにつないだカメラなら、その映像をこのスマホの中で検出する ("relay")。 */
 const watchPlace = () => (settings.source === "server" ? "relay" : place());
 
-/** モデルと ONNX Runtime Web を最初の 1 回だけ読み込む。読み込みの段階は「詳しく」に出す。 */
+/**
+ * このスマホの中で使う検出器。モデルと ONNX Runtime Web は、最初の 1 回だけ読み込む (読み込みの段階は「詳しく」に
+ * 出す)。新しい版を裏で準備してあれば、ここで差し替える (推論の切れ目。#40)。
+ */
 function getDetector() {
-  detectorPromise ??= BrowserDetector.create({
-    modelUrl: MODEL_URL,
-    namesUrl: NAMES_URL,
+  // 選んだ動画を検出している間は替えない (1 本の動画の集計に、2 つの版の結果を混ぜない)
+  if (nextDetector && !fileVideo) swapDetector();
+  if (detectorPromise) return detectorPromise;
+  const gen = detectorGen;
+  const pending = BrowserDetector.create({
+    infoUrl: MODEL_INFO_URL,
+    token: settings.token,
     backend: settings.backend,
     onStatus: (t) => {
       diag.loading = t;
       setState(PREPARING_TEXT, "busy");
     },
   }).then((det) => {
-    detectorReady = true;
-    diag.loading = null;
-    modelInfo = det.info;
+    if (gen === detectorGen) {
+      detectorReady = true;
+      diag.loading = null;
+      modelInfo = det.info;
+      modelCheckedAt = performance.now(); // 最新の model.json で読み込んだ
+    }
     return det;
   }, (e) => {
-    detectorPromise = null; // 次の操作でやり直せるように
+    if (detectorPromise === pending) detectorPromise = null; // 次の操作でやり直せるように
     diag.loading = null;
     throw e;
   });
-  return detectorPromise;
+  detectorPromise = pending;
+  return pending;
+}
+
+/** 裏で準備した新しい版に差し替え、前の版を解放する (受け付けた推論が終わってから。detector.js の release)。 */
+function swapDetector() {
+  const det = nextDetector;
+  const old = detectorPromise;
+  nextDetector = null;
+  detectorPromise = Promise.resolve(det);
+  detectorReady = true;
+  modelInfo = det.info;
+  diag.modelCheck = modelCheckText("switched", { info: det.info });
+  showModel();
+  old?.then((d) => d.release()).catch(() => {});
 }
 
 /** 読み込んだ検出器を捨て、ONNX Runtime のメモリを解放する (実行環境を変えたとき)。 */
 async function releaseDetector() {
   const pending = detectorPromise;
+  const next = nextDetector;
+  detectorGen++;
   detectorPromise = null;
+  nextDetector = null;
   detectorReady = false;
+  next?.release().catch(() => {});
   if (!pending) return;
   try {
     await (await pending).release();
   } catch { /* 読み込みに失敗していた */ }
 }
 
-/** vendor/model.json を読んで覚える (「詳しく」にモデルを出す)。 */
+/**
+ * vendor/model.json を読む (見つけるもの・使っている AI を出す)。検出器を読み込む前は、これを表示に使う。
+ * 読み込んだあとで版が変わっていたら、新しい版を裏で準備する (checkModel)。
+ */
 async function loadModelInfo() {
-  modelInfo = await fetchModelInfo(NAMES_URL);
-  return modelInfo;
+  const info = await fetchModelInfo(MODEL_INFO_URL);
+  if (!detectorReady) modelInfo = info;
+  else if (modelKey(info) !== modelKey(nextDetector?.info ?? modelInfo)) checkModel(info);
+  return info;
+}
+
+/** 例外の説明 (ONNX Runtime は、message のない例外を投げることがある)。 */
+const errorMessage = (e) => (e instanceof Error && e.message) || String(e);
+
+/** 新しい版を確かめる頃か (監視中に MODEL_CHECK_SEC ごと)。 */
+const modelCheckDue = () => modelCheckedAt === null || performance.now() - modelCheckedAt >= MODEL_CHECK_SEC * 1000;
+
+/**
+ * 新しい版のモデルがないかを確かめる (監視を始めるとき・監視中に MODEL_CHECK_SEC ごと。#40)。
+ * このスマホの中で検出しているときは vendor/model.json を取り直し、版が変わっていたら新しい版の検出器を
+ * 裏で準備する。差し替えは次の推論の前 (getDetector) に行い、推論の途中のモデルは替えない。
+ * 準備に失敗したら、今の版で検出を続ける (次に確かめるときに、もう一度試す)。
+ * サーバーで検出しているときは /api/health を取り直し、表示するサーバーのモデルを新しくする。
+ * fetched: 取り直した model.json (loadModelInfo が読んだもの)。
+ */
+function checkModel(fetched = null) {
+  if (modelCheck) return modelCheck;
+  modelCheckedAt = performance.now();
+  const browser = fetched !== null || watchPlace() !== "server";
+  modelCheck = (browser ? checkBrowserModel(fetched) : checkServerModel()).finally(() => {
+    modelCheck = null;
+    showModel();
+    renderDetails();
+  });
+  return modelCheck;
+}
+
+async function checkBrowserModel(fetched) {
+  // 読み込む前・読み込みの途中は、確かめない (読み込むときに、最新の model.json を読む)
+  if (!detectorReady || !detectorPromise) return;
+  const gen = detectorGen;
+  let info = fetched;
+  try {
+    info ??= await fetchModelInfo(MODEL_INFO_URL);
+  } catch (e) {
+    diag.modelCheck = modelCheckText("unreachable", { error: errorMessage(e) });
+    return;
+  }
+  if (gen !== detectorGen) return;
+  if (modelKey(info) === modelKey(nextDetector?.info ?? modelInfo)) {
+    if (!nextDetector) diag.modelCheck = modelCheckText("latest");
+    return;
+  }
+  diag.modelCheck = modelCheckText("preparing", { info });
+  renderDetails();
+  let det = null;
+  try {
+    // 今の版で検出を続けながら準備する (状態の欄は変えない)。1 回試しに推論してから、差し替える候補にする
+    // (入力の大きさが固定のモデルなどは、推論のときに初めて失敗する。差し替えてからでは、今の版に戻れない)
+    det = await BrowserDetector.create({
+      infoUrl: MODEL_INFO_URL, info, token: settings.token, backend: settings.backend,
+    });
+    if (gen !== detectorGen) throw new DetectorReleasedError(); // 待つ間に実行環境を変えた
+    // 試しの推論は、今の版の推論の合間に行う (2 つのセッションの推論は、同時に行えない)
+    const using = await detectorPromise;
+    await using.exclusive(() => det.check());
+  } catch (e) {
+    det?.release().catch(() => {});
+    diag.modelCheck = modelCheckText("failed", { error: errorMessage(e) });
+    return;
+  }
+  if (gen !== detectorGen) { // 待つ間に実行環境を変えた (作り直すので、この検出器は使わない)
+    det.release().catch(() => {});
+    diag.modelCheck = null;
+    return;
+  }
+  nextDetector?.release().catch(() => {});
+  nextDetector = det;
+  diag.modelCheck = modelCheckText("ready", { info });
+}
+
+async function checkServerModel() {
+  try {
+    const res = await fetch("api/health", { cache: "no-store" });
+    if (!res.ok) throw new Error(`api/health が ${res.status}`);
+    const health = await res.json();
+    serverModel = health.model ?? null;
+    serverTargets = new Set(health.target_classes ?? []);
+    diag.modelCheck = modelCheckText("server");
+  } catch (e) {
+    diag.modelCheck = modelCheckText("unreachable", { error: errorMessage(e) });
+  }
 }
 
 /**
@@ -160,6 +287,7 @@ async function probeServer() {
       serverless = false;
       serverDown = false;
       serverTargets = new Set(health.target_classes ?? []);
+      serverModel = health.model ?? null;
       diag.server = "つながっています";
       return { health };
     }
@@ -349,7 +477,17 @@ settingsDialog.addEventListener("close", async () => {
 function setState(text, kind = "idle") {
   $("state").textContent = text;
   $("dot").className = `dot ${kind}`;
+  showModel();
   renderDetails();
+}
+
+/**
+ * 状態の欄の「使っている AI」(#43 の 2)。サーバーで検出するときはサーバーのモデル (/api/health)、
+ * このスマホの中で検出するときは vendor/model.json。新しい版に差し替えたら、ここも変わる。
+ */
+function showModel() {
+  const where = showingStill || fileVideo ? place() : watchPlace();
+  $("model").textContent = modelLineText(where === "server" ? serverModel : modelInfo);
 }
 
 /** エラーを出す。モデルがないときは一般向けの文を出し、置き方 (開発者向け) は「詳しく」に出す。 */
@@ -358,6 +496,10 @@ function showError(e) {
   if (e instanceof ModelMissingError) {
     diag.note = MODEL_MISSING_NOTE;
     setState(MODEL_MISSING_TEXT, "error");
+  } else if (e instanceof ModelTokenError) {
+    // サーバーが、一覧ファイルにない手元のモデルを使っている (トークンなしでは配らない)
+    diag.note = MODEL_TOKEN_NOTE;
+    setState(e.hasToken ? TOKEN_WRONG_TEXT : TOKEN_NEEDED_TEXT, "error");
   } else {
     setState(`エラー: ${e.message}`, "error");
   }
@@ -376,7 +518,7 @@ function renderDetails() {
   list.textContent = "";
   // 選んだ画像・動画は、映像の設定によらず、見張る場所の設定で検出する
   const where = showingStill || fileVideo ? place() : watchPlace();
-  const rows = detailRows({ ...diag, place: where, transport: settings.transport, model: modelInfo });
+  const rows = detailRows({ ...diag, place: where, transport: settings.transport, model: modelInfo, serverModel });
   for (const [key, value] of rows) {
     const dt = document.createElement("dt");
     dt.textContent = key;
@@ -597,6 +739,8 @@ async function tick() {
     return;
   }
   timer = setTimeout(tick, settings.interval * 1000);
+  // 新しい版のモデルを確かめる (裏で行い、検出は待たない。選んだ動画の途中では替えない)
+  if (!fileVideo && modelCheckDue()) checkModel();
   if (relayFrom) {
     if (!inFlight) await detectServerFrame();
     return;
@@ -624,7 +768,8 @@ async function tick() {
       setState(fileVideo ? fileVideoState() : watchingText(place()), "ok");
       showResult(r, r.inference_ms);
     } catch (e) {
-      if (current()) showError(e);
+      // 解放した検出器 (実行環境を変えた) だったら、次の間隔で新しい検出器を使う
+      if (current() && !(e instanceof DetectorReleasedError)) showError(e);
     } finally {
       if (id === startId) inFlight = false;
     }
@@ -739,7 +884,7 @@ async function detectServerFrame() {
         if (!shown) showFrame(frame);
         drawOverlay();
       }
-      showError(e); // モデルがないとき・推論に失敗したときなど
+      if (!(e instanceof DetectorReleasedError)) showError(e); // モデルがないとき・推論に失敗したときなど
     }
   } finally {
     frame?.close(); // 4K のコマで約 33MB。表示は frameView に写してある
@@ -794,6 +939,7 @@ async function startRelay(cancelled) {
   newAlarm();
   // 最初の 1 コマは、サーバーがカメラにつなぐまで待つ (つないだ直後は 503 で、次の間隔で取り直す)
   setState(detectorReady ? frameErrorText("starting") : PREPARING_TEXT, "busy");
+  if (detectorReady) checkModel(); // 前に読み込んだモデルなら、新しい版がないか確かめる
   tick();
 }
 
@@ -882,6 +1028,8 @@ async function startFileVideo(file) {
   const current = () => id === startId;
   hideStill();
   clearFileVideo();
+  // 新しい版を準備してあれば、動画を始める前に替える (動画の途中では替えない。getDetector)
+  if (nextDetector) swapDetector();
   fileVideoUrl = URL.createObjectURL(file);
   fileVideo = true;
   video.srcObject = null;
@@ -1046,8 +1194,9 @@ async function start() {
     return;
   }
   if (cancelled()) return;
-  // サーバーが戻っていれば、ブラウザ内ではなくサーバーで検出する (LINE / FCM に通知できる)
-  if (settings.place === "server") await probeServer();
+  // サーバーが戻っていれば、ブラウザ内ではなくサーバーで検出する (LINE / FCM に通知できる)。
+  // サーバーのモデル (/api/health) も、ここで確かめ直す
+  if (settings.place === "server" && (await probeServer()).health) modelCheckedAt = performance.now();
   if (cancelled()) return;
   diag.result = null;
   diag.error = null;
@@ -1060,6 +1209,7 @@ async function start() {
   if (useBrowser()) {
     // 初回は、モデルと ONNX Runtime Web の読み込みがある (読み込んだあとは、最初の結果で「見張っています」になる)
     setState(detectorReady ? watchingText(place()) : PREPARING_TEXT, "busy");
+    if (detectorReady) checkModel(); // 前に読み込んだモデルなら、新しい版がないか確かめる
   } else if (settings.transport === "ws") {
     setState(CONNECTING_TEXT, "busy");
     wsRetry = 0;

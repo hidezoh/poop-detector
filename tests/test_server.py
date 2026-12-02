@@ -1,6 +1,7 @@
 """server.py (スマホモード) のテスト。検出器はスタブ、通知は記録するだけ。"""
 
 import asyncio
+import hashlib
 import json
 import re
 from html.parser import HTMLParser
@@ -14,8 +15,15 @@ from starlette.websockets import WebSocketDisconnect
 
 from poopcam.config import Settings
 from poopcam.detector import Detection
+from poopcam.model_update import ModelInfo, ModelUpdater
 from poopcam.pipeline import DetectionPipeline
-from poopcam.server import check_exposure, create_app, image_size, sanitize_camera_id
+from poopcam.server import (
+    PwaFiles,
+    check_exposure,
+    create_app,
+    image_size,
+    sanitize_camera_id,
+)
 from poopcam.storage import ImageStorage
 
 WEB_CAMERA_DIR = Path(__file__).resolve().parents[1] / "web-camera"
@@ -44,13 +52,18 @@ def jpeg(w=320, h=240) -> bytes:
     return buf.tobytes()
 
 
-def make_client(tmp_path, token=None, web_dir=None, max_upload_bytes=5_000_000):
+def make_client(tmp_path, token=None, web_dir=None, max_upload_bytes=5_000_000, model=None):
+    """model (ModelInfo) を渡すと、サーバーがそのモデルを使っていることにする (更新はしない)。"""
     settings = Settings(_env_file=None, server_api_token=token,
                         max_upload_bytes=max_upload_bytes)
     notifier = RecordingNotifier()
     pipeline = DetectionPipeline(StubDetector(), [notifier], ImageStorage(tmp_path / "cap"),
                                  cooldown_sec=600, min_consecutive_hits=1)
-    return TestClient(create_app(settings, pipeline, web_dir)), notifier
+    updater = None
+    if model is not None:
+        updater = ModelUpdater(settings, build=lambda *_: StubDetector())
+        updater.current = model
+    return TestClient(create_app(settings, pipeline, web_dir, updater=updater)), notifier
 
 
 def test_health(tmp_path):
@@ -316,14 +329,14 @@ EXPECTED_PWA_HEADERS = {
 
 def make_pwa(tmp_path):
     web = tmp_path / "web"
-    (web / "vendor").mkdir(parents=True)
+    (web / "vendor" / "ort").mkdir(parents=True)
     (web / "index.html").write_text("<title>Poop Camera</title>")
     (web / "sw.js").write_text("// service worker")
-    (web / "vendor" / "model.json").write_text("{}")
+    (web / "vendor" / "ort" / "ort.wasm.min.mjs").write_text("// ONNX Runtime Web")
     return web
 
 
-@pytest.mark.parametrize("path", ["/", "/index.html", "/sw.js", "/vendor/model.json"])
+@pytest.mark.parametrize("path", ["/", "/index.html", "/sw.js", "/vendor/ort/ort.wasm.min.mjs"])
 def test_pwa_has_cross_origin_isolation_headers(tmp_path, path):
     """PWA の静的ファイルに COOP / COEP と Cache-Control を付ける (crossOriginIsolated にする)。"""
     client, _ = make_client(tmp_path, web_dir=make_pwa(tmp_path))
@@ -347,6 +360,140 @@ def test_api_has_no_pwa_headers(tmp_path):
     r = client.get("/api/health")
     assert r.status_code == 200
     assert not set(EXPECTED_PWA_HEADERS) & set(r.headers)
+
+
+# --- PWA のブラウザ内検出に、サーバーが今使っているモデルを配る (#40) ---
+
+MODEL_BODY = b"server-model-bytes"
+MODEL_SHA = hashlib.sha256(MODEL_BODY).hexdigest()
+RELEASE_URL = "/vendor/models/poop-test-v2.onnx"
+LOCAL_URL = f"/api/model/local-{MODEL_SHA[:16]}.onnx"
+
+
+def model_file(tmp_path, body=MODEL_BODY):
+    f = tmp_path / "server-model.onnx"
+    f.write_bytes(body)
+    return f
+
+
+def release_model(tmp_path) -> ModelInfo:
+    """一覧ファイルの版 (公開済み) を使っているサーバー。"""
+    return ModelInfo("release", "poop-test", 2, "試験用 v2", MODEL_SHA, model_file(tmp_path),
+                     ("Home", "Poop"))
+
+
+def local_model(tmp_path) -> ModelInfo:
+    """一覧ファイルにない手元のモデル (MODEL_PATH) を使っているサーバー。"""
+    return ModelInfo("local", sha256=MODEL_SHA, file=model_file(tmp_path), names=("Home", "Poop"))
+
+
+def test_release_model_is_served_without_token(tmp_path):
+    client, _ = make_client(tmp_path, token="s3cret", web_dir=make_pwa(tmp_path),
+                            model=release_model(tmp_path))
+    r = client.get("/vendor/model.json")
+    assert r.status_code == 200
+    assert {k: r.headers.get(k) for k in EXPECTED_PWA_HEADERS} == EXPECTED_PWA_HEADERS
+    # サーバーと同じモデル。対象のクラスは、サーバーの TARGET_CLASSES
+    assert r.json() == {
+        "names": ["Home", "Poop"], "target_classes": ["dog"], "source": "release",
+        "name": "poop-test", "version": 2, "label": "試験用 v2", "sha256": MODEL_SHA,
+        "url": "models/poop-test-v2.onnx",
+    }
+    model = client.get(RELEASE_URL)  # 公開した版なので、トークンは要らない
+    assert model.status_code == 200
+    assert hashlib.sha256(model.content).hexdigest() == MODEL_SHA
+    assert model.headers["etag"] == f'"{MODEL_SHA}"'
+    assert model.headers["cache-control"] == "no-cache"
+    # 手元のモデルの場所では配らない
+    assert client.get(f"/api/model/local-{MODEL_SHA[:16]}.onnx",
+                      headers={"Authorization": "Bearer s3cret"}).status_code == 404
+
+
+def test_local_model_needs_token(tmp_path):
+    client, _ = make_client(tmp_path, token="s3cret", web_dir=make_pwa(tmp_path),
+                            model=local_model(tmp_path))
+    info = client.get("/vendor/model.json").json()
+    # 手元のモデルは、名前・版・表示名・パスを出さない。場所は api/ の下 (トークンが要る)
+    assert info == {
+        "names": ["Home", "Poop"], "target_classes": ["dog"], "source": "local",
+        "name": None, "version": None, "label": None, "sha256": MODEL_SHA,
+        "url": f"../api/model/local-{MODEL_SHA[:16]}.onnx",
+    }
+    assert "server-model" not in json.dumps(info)
+    assert client.get(LOCAL_URL).status_code == 401
+    assert client.get(LOCAL_URL, headers={"Authorization": "Bearer wrong"}).status_code == 401
+    r = client.get(LOCAL_URL, headers={"Authorization": "Bearer s3cret"})
+    assert r.status_code == 200
+    assert hashlib.sha256(r.content).hexdigest() == MODEL_SHA
+    assert r.headers["cache-control"] == "private, no-cache"  # 途中 (Cloudflare) に残さない
+    # トークンなしで取れる場所 (vendor/models/) では配らない
+    assert client.get(f"/vendor/models/local-{MODEL_SHA[:16]}.onnx").status_code == 404
+
+
+def test_only_the_current_model_is_served(tmp_path):
+    client, _ = make_client(tmp_path, web_dir=make_pwa(tmp_path), model=release_model(tmp_path))
+    for path in ["/vendor/models/poop-test-v1.onnx", "/vendor/models/other-v2.onnx",
+                 "/vendor/models/server-model.onnx"]:
+        assert client.get(path).status_code == 404, path
+
+
+def test_model_not_modified(tmp_path):
+    client, _ = make_client(tmp_path, web_dir=make_pwa(tmp_path), model=release_model(tmp_path))
+    r = client.get(RELEASE_URL, headers={"If-None-Match": f'"{MODEL_SHA}"'})
+    assert r.status_code == 304
+    assert r.content == b""
+
+
+def test_model_replaced_on_disk_is_not_served(tmp_path):
+    """読み込んだあとにファイルを置き換えたら、使っているモデルと違うので配らない。"""
+    info = release_model(tmp_path)
+    client, _ = make_client(tmp_path, web_dir=make_pwa(tmp_path), model=info)
+    assert client.get(RELEASE_URL).status_code == 200
+    info.file.write_bytes(b"replaced-model-bytes!")
+    assert client.get(RELEASE_URL).status_code == 404
+
+
+def test_model_json_needs_onnx_runtime_and_a_model(tmp_path):
+    web = make_pwa(tmp_path)
+    client, _ = make_client(tmp_path / "a", web_dir=web)  # 配るモデルがない
+    assert client.get("/vendor/model.json").status_code == 404
+    for f in (web / "vendor" / "ort").iterdir():
+        f.unlink()
+    (web / "vendor" / "ort").rmdir()
+    # ONNX Runtime Web がない (prepare_web.py を実行していない)
+    client, _ = make_client(tmp_path, web_dir=web, model=release_model(tmp_path))
+    r = client.get("/vendor/model.json")
+    assert r.status_code == 404
+    assert "prepare_web.py" in r.json()["detail"]
+
+
+def test_models_in_web_camera_vendor_are_not_served(tmp_path):
+    """vendor/ に置いたモデル (prepare_web.py --model・以前の vendor/model.onnx) は配らない。"""
+    web = make_pwa(tmp_path)
+    (web / "vendor" / "models").mkdir()
+    (web / "vendor" / "model.onnx").write_bytes(b"private")
+    (web / "vendor" / "models" / "local-0123456789abcdef.onnx").write_bytes(b"private")
+    (web / "vendor" / "notes.txt").write_text("private")
+    client, _ = make_client(tmp_path, web_dir=web)
+    assert client.get("/vendor/ort/ort.wasm.min.mjs").status_code == 200
+    for path in ["/vendor/model.onnx", "/vendor/models/local-0123456789abcdef.onnx",
+                 "/vendor/notes.txt", "/vendor/model.json"]:
+        assert client.get(path).status_code == 404, path
+
+
+@pytest.mark.parametrize("path", [
+    "vendor/model.onnx", "vendor/ort/../model.onnx", "VENDOR/model.onnx", "vendor/./model.onnx",
+    "vendor/ort/../../vendor/model.onnx",
+])
+def test_pwa_files_hide_vendor_whatever_the_path(tmp_path, path):
+    """パスの書き方 (.. や、大文字と小文字の区別がないファイルシステム) によらず、隠す。"""
+    web = make_pwa(tmp_path)
+    (web / "vendor" / "model.onnx").write_bytes(b"private")
+    files = PwaFiles(directory=web)
+    assert files.lookup_path(path) == ("", None)
+    full, st = files.lookup_path("vendor/ort/ort.wasm.min.mjs")
+    assert st is not None and full.endswith("ort.wasm.min.mjs")
+    assert files.lookup_path("index.html")[1] is not None
 
 
 class LoadedResources(HTMLParser):

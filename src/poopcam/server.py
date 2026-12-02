@@ -6,7 +6,17 @@ RTSP_URL を設定すると、サーバーにつないだカメラ (Tapo など)
 (見ている人がいる間だけカメラを読む。relay.FrameRelay)。
 
 エンドポイント:
-    GET  /               PWA (web-camera/) を配信
+    GET  /               PWA (web-camera/) を配信。vendor/ の中は ONNX Runtime Web (vendor/ort/)
+                         だけを配る
+    GET  /vendor/model.json
+                         ブラウザ内検出の設定。サーバーが今使っているモデル
+                         (名前・版・SHA-256・場所)
+    GET  /vendor/models/<名前>-v<版>.onnx
+                         サーバーが今使っているモデル (一覧ファイルの、公開した版のとき。
+                         トークンは要らない)
+    GET  /api/model/local-<SHA-256 の先頭>.onnx
+                         サーバーが今使っているモデル (一覧ファイルにない手元のモデルのとき。
+                         トークンが要る)
     GET  /api/health     死活確認と、使っているモデル (名前・版・表示名。ファイルのパスは出さない)
     POST /api/detect     multipart の image (JPEG/PNG) を受けて検出結果を返す
     WS   /ws/detect      最初に {"token": ...} を送り、{"ready": true} の後は
@@ -26,6 +36,13 @@ PWA の静的ファイルには、Cloudflare の公開版 (docs/deploy-cloudflar
 MODEL_UPDATE=auto なら、起動している間、背景のタスク (lifespan で始めて止める) で一覧ファイルを
 確かめ、新しいモデルに差し替える (model_update.ModelUpdater.run_async)。
 
+PWA のブラウザ内検出には、サーバーが今使っているモデルを配る (#40。サーバーで検出しても、
+ブラウザで検出しても同じモデルになる)。サーバーが差し替えたら、PWA も vendor/model.json を
+確かめ直して追いつく。非公開のモデルをトークンなしで配らないため、一覧ファイルの版 (公開済み) の
+ときだけ vendor/ で配り、手元のモデル (MODEL_PATH) は api/ の下 (トークンが要る) で配る。
+web-camera/vendor/ に置いたモデル (prepare_web.py で作ったもの・以前の vendor/model.onnx) は
+配らない。
+
 起動:
     pip install -e ".[server]"
     poopcam-server            # 既定は 127.0.0.1:8000 (Cloudflare Tunnel から接続する)
@@ -36,10 +53,13 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import os
 import re
 import secrets
-from collections.abc import AsyncIterator, Callable, Coroutine
+import threading
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -52,18 +72,20 @@ from fastapi import (
     Form,
     Header,
     HTTPException,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
     status,
 )
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from poopcam.camera import LoopingVideoCapture, RtspCamera, mask_url
 from poopcam.config import Settings, get_settings
+from poopcam.model_manifest import browser_file_name, file_sha256
 from poopcam.model_update import ModelInfo, ModelUpdater
 from poopcam.pipeline import DetectionPipeline, FrameResult
 from poopcam.relay import FrameRelay, FrameUnavailable
@@ -95,6 +117,12 @@ PWA_HEADERS = {
     "Cache-Control": "no-cache",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
+}
+# 手元のモデル (api/model/) の応答。トークンが要るので、途中 (Cloudflare) には残さない。
+# ブラウザには残してよい (ETag の SHA-256 で毎回確かめる)
+PRIVATE_MODEL_HEADERS = {
+    "Cache-Control": "private, no-cache",
+    "X-Content-Type-Options": "nosniff",
 }
 
 
@@ -157,6 +185,149 @@ class RequestGuard:
             return message
 
         await self.app(scope, receive_limited, send)
+
+
+class PwaFiles(StaticFiles):
+    """PWA (web-camera/) の静的ファイル。vendor/ の中は、ONNX Runtime Web (vendor/ort/) だけを配る。
+
+    モデルは、サーバーが今使っているものをルートで配る (BrowserModel)。vendor/ に置いたモデル
+    (prepare_web.py --model で置いた手元のモデル・以前の vendor/model.onnx) を、
+    トークンなしで配らない。パスの書き方 (../・大文字と小文字の違い・シンボリックリンク) によらず
+    止めるため、パスの文字列ではなく、StaticFiles が見つけたファイルが vendor/ の下かを、
+    stat (同じディレクトリか) で比べる。
+    """
+
+    def __init__(self, *, directory: Path, **kwargs: Any) -> None:
+        super().__init__(directory=directory, **kwargs)
+        self.vendor_dir = Path(directory) / "vendor"
+        self.ort_dir = self.vendor_dir / "ort"
+
+    def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
+        full_path, stat_result = super().lookup_path(path)
+        if stat_result is not None and self.hidden(full_path):
+            return "", None
+        return full_path, stat_result
+
+    def hidden(self, full_path: str) -> bool:
+        """vendor/ の下で、vendor/ort/ の下ではないファイルか。"""
+        try:
+            vendor = os.stat(self.vendor_dir)
+        except OSError:
+            return False
+        try:
+            ort: os.stat_result | None = os.stat(self.ort_dir)
+        except OSError:
+            ort = None
+        p = Path(full_path)
+        for parent in (p, *p.parents):
+            try:
+                st = os.stat(parent)
+            except OSError:
+                continue
+            if ort is not None and os.path.samestat(st, ort):
+                return False
+            if os.path.samestat(st, vendor):
+                return True
+        return False
+
+
+@dataclass(frozen=True)
+class BrowserModel:
+    """サーバーが PWA のブラウザ内検出に配る、今使っているモデル (#40)。
+
+    一覧ファイルの版 (公開済み) は vendor/models/ でトークンなしに、手元のモデル (MODEL_PATH。
+    非公開のことがある) は api/model/ でトークンを求めて配る。ファイル名は版ごとに変える
+    (browser_file_name)。
+    """
+
+    info: ModelInfo
+    file_name: str
+
+    @classmethod
+    def of(cls, info: ModelInfo) -> BrowserModel | None:
+        """配れるモデルなら BrowserModel。ファイル・SHA-256・クラス名が分からなければ None。"""
+        if info.file is None or info.sha256 is None or not info.names:
+            return None
+        release = info.source == "release"
+        try:
+            name = browser_file_name(info.name if release else None,
+                                     info.version if release else None, info.sha256)
+        except ValueError:
+            return None
+        return cls(info, name)
+
+    @property
+    def public(self) -> bool:
+        return self.info.source == "release"
+
+    @property
+    def url(self) -> str:
+        """vendor/model.json からの相対 URL (ブラウザは model.json の場所から解決する)。"""
+        return f"models/{self.file_name}" if self.public else f"../api/model/{self.file_name}"
+
+    def model_json(self, target_classes: list[str]) -> dict[str, Any]:
+        """vendor/model.json (prepare_web.py が書くものと同じ形。recommended はない)。
+
+        トークンなしで見えるので、ファイルのパスは出さない。手元のモデルは名前・版・表示名も出さない。
+        """
+        i = self.info
+        return {
+            "names": list(i.names),
+            "target_classes": target_classes,
+            "source": i.source,
+            "name": i.name if self.public else None,
+            "version": i.version if self.public else None,
+            "label": i.label if self.public else None,
+            "sha256": i.sha256,
+            "url": self.url,
+        }
+
+
+class FileDigests:
+    """ファイルの SHA-256 を、大きさ・更新時刻が変わるまで覚える (配るたびに 12MB を読まない)。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cache: dict[str, tuple[tuple[int, int, int], str]] = {}
+
+    def sha256(self, path: Path) -> str | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        key = (st.st_size, st.st_mtime_ns, st.st_ino)
+        with self._lock:
+            hit = self._cache.get(str(path))
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        try:
+            digest = file_sha256(path)
+        except OSError:
+            return None
+        with self._lock:
+            self._cache[str(path)] = (key, digest)
+        return digest
+
+
+def model_file_response(model: BrowserModel, request: Request, digests: FileDigests,
+                        headers: Mapping[str, str]) -> Response:
+    """モデルのファイルを返す。ETag は SHA-256 (同じなら 304)。
+
+    読み込んだあとにファイルが置き換わっていたら、使っているモデルと違うので配らない (404)。
+    """
+    if digests.sha256(model.info.file) != model.info.sha256:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "サーバーのモデルのファイルが、使っているモデルと違います (再起動してください)")
+    etag = f'"{model.info.sha256}"'
+    all_headers = {**headers, "ETag": etag}
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match is not None and (
+            if_none_match.strip() == "*"
+            or etag in [t.strip().removeprefix("W/") for t in if_none_match.split(",")]):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=all_headers)
+    return FileResponse(model.info.file, media_type="application/octet-stream",
+                        headers=all_headers)
 
 
 class StaticHeaders:
@@ -380,11 +551,57 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
 
     # PWA は API ルートの後にマウントする (先にマウントすると /api を食ってしまう)
     if web_dir and web_dir.is_dir():
-        app.mount("/", StaticHeaders(StaticFiles(directory=web_dir, html=True), PWA_HEADERS),
+        add_browser_model_routes(app, web_dir, pipeline, updater, require_token)
+        app.mount("/", StaticHeaders(PwaFiles(directory=web_dir, html=True), PWA_HEADERS),
                   name="web-camera")
     else:
         logger.warning("PWA のディレクトリがありません: %s (API のみ提供)", web_dir)
     return app
+
+
+def add_browser_model_routes(app: FastAPI, web_dir: Path, pipeline: DetectionPipeline,
+                             updater: ModelUpdater | None,
+                             require_token: Callable[..., None]) -> None:
+    """PWA のブラウザ内検出に、サーバーが今使っているモデルを配るルート (静的ファイルより先に足す)。
+
+    updater がない (テスト) ときは、配るモデルがない (404)。
+    """
+    ort_dir = web_dir / "vendor" / "ort"
+    digests = FileDigests()
+
+    def current() -> BrowserModel | None:
+        return BrowserModel.of(updater.current) if updater is not None else None
+
+    def not_found(detail: str, headers: Mapping[str, str]) -> JSONResponse:
+        return JSONResponse({"detail": detail}, status.HTTP_404_NOT_FOUND, headers=dict(headers))
+
+    @app.get("/vendor/model.json")
+    def browser_model_json() -> JSONResponse:
+        model = current()
+        if model is None:
+            return not_found("配れるモデルがありません", PWA_HEADERS)
+        if not ort_dir.is_dir():
+            # ONNX Runtime Web がなければ、ブラウザ内検出はできない
+            # (PWA は「AI が見つかりません」を出す)
+            return not_found("web-camera/vendor/ort/ がありません (python scripts/prepare_web.py)",
+                             PWA_HEADERS)
+        targets = sorted(pipeline.detector.target_classes or [])
+        return JSONResponse(model.model_json(targets), headers=PWA_HEADERS)
+
+    @app.get("/vendor/models/{file_name}")
+    def public_model(file_name: str, request: Request) -> Response:
+        model = current()
+        if model is None or not model.public or file_name != model.file_name:
+            # 前の版 (サーバーが差し替えた) と、手元のモデルは、ここでは配らない
+            return not_found("このモデルは配っていません", PWA_HEADERS)
+        return model_file_response(model, request, digests, PWA_HEADERS)
+
+    @app.get("/api/model/{file_name}", dependencies=[Depends(require_token)])
+    def private_model(file_name: str, request: Request) -> Response:
+        model = current()
+        if model is None or model.public or file_name != model.file_name:
+            return not_found("このモデルは配っていません", PRIVATE_MODEL_HEADERS)
+        return model_file_response(model, request, digests, PRIVATE_MODEL_HEADERS)
 
 
 def is_loopback(host: str) -> bool:

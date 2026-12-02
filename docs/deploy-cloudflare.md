@@ -41,7 +41,8 @@
 python scripts/prepare_web.py
 
 # 2. 公開用のフォルダを作る。web-camera/ は Git のコミット (HEAD) から取り出すので、作業ツリーの余計なファイルが入らない。
-#    $WORK/site に web-camera/・vendor/・_headers を、$WORK に wrangler.jsonc を置く
+#    $WORK/site に web-camera/・vendor/・_headers を、$WORK に wrangler.jsonc を置く。モデルは vendor/model.json の
+#    url が指す 1 つの版 (vendor/models/<名前>-v<版>.onnx) だけを入れる。手元のモデル (prepare_web.py --model) なら止まる
 WORK=$(mktemp -d)
 deploy/cloudflare/build-site.sh "$WORK"
 
@@ -67,8 +68,9 @@ PWA_URL=<表示された URL> python scripts/check_pwa.py
 次のことを確かめます。公開の直後は前の版が返ることがあるので、合わなければ 10 秒あけて 6 回まで確かめ直します。
 URL は表示しません (引数ではなく環境変数で渡すのも、そのためです)。
 
-- `vendor/model.json` の名前・版・SHA-256 が、一覧ファイル (`models/latest.json`) と同じ
-- `vendor/model.onnx` の SHA-256 が、一覧ファイルと同じ
+- `vendor/model.json` の名前・版・SHA-256 が、一覧ファイル (`models/latest.json`) と同じで、`url` がその版のモデル
+  (`models/<名前>-v<版>.onnx`) を指す
+- そのモデル (`vendor/models/<名前>-v<版>.onnx`) の SHA-256 が、一覧ファイルと同じ
 - `sw.js` が、手元の `web-camera/sw.js` と同じ (静的ファイルが新しい版に替わっている)
 - ONNX Runtime Web の wasm の `Content-Type` が `application/wasm`
 - `/` に `_headers` のヘッダー (COOP / COEP など) が付いている
@@ -88,7 +90,9 @@ URL は表示しません (引数ではなく環境変数で渡すのも、そ�
 
 - 「公開するもの」は、`models/latest.json`・`web-camera/`・`deploy/cloudflare/`・`scripts/prepare_web.py`・`scripts/check_pwa.py`・
   `src/poopcam/model_manifest.py`・`.github/actions/`・このワークフローです。新しいモデルを配るときは、一覧ファイルを変える PR を
-  `main` にマージすると、公開版も新しいモデルに替わります。
+  `main` にマージすると、公開版も新しいモデルに替わります。開いたままのスマホも、次に確かめたとき (監視を始めるときと
+  1 時間ごと) に新しい版に切り替わります (#40。モデルの URL は版ごとに変わるので、古い `model.json` と新しいモデルが
+  組み合わさることはありません)。
 - **Cloudflare の secret がまだないときは、公開を飛ばします** (ワークフローは失敗にせず、ログと実行の要約に「公開を飛ばしました」と出します)。
   公開版は前の版のまま動きます。片方の secret だけがあるときは、置き忘れなので失敗にします。
 - 公開に失敗しても、前の版がそのまま動きます (Workers は、アップロードが成功した版にだけ切り替わります)。失敗は、ワークフローの
