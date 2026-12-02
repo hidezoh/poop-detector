@@ -275,7 +275,10 @@ python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web と
   公開前に `prepare_web.py` を実行して、`vendor/` も一緒に置いてください。
 - 検出したら、そのスマホから音 (設定で選んだもの) とバイブで知らせます (1 回見つけたらすぐ、同じ種類は 60 秒あけます)。
   **LINE / FCM への通知は送れません** (トークンをブラウザに置くと盗まれるため。通知が要るならサーバーモードを使う)。
-- 計測値 (Mac の Chromium): WebAssembly 1 スレッド 約 200 ms / 枚、WebGPU 約 20〜50 ms / 枚 (初回は約 0.9 秒)。
+- 計測値 (Mac の Chromium): WebAssembly 1 スレッド 約 200 ms / 枚、複数スレッド 約 60〜90 ms / 枚、WebGPU 約 20〜50 ms / 枚 (初回は約 0.9 秒)。
+  複数スレッドで動くのは、COOP / COEP のヘッダーを付けて配信したとき (`crossOriginIsolated`) だけです。サーバー (`poopcam-server`) と
+  Cloudflare の公開版 ([docs/deploy-cloudflare.md](docs/deploy-cloudflare.md)) は付けています。ヘッダーを付けられないホスティング
+  (GitHub Pages など) では、1 スレッドで動きます。
   **古いスマホでの速さは未計測**です。遅いときは、設定の送信間隔を伸ばしてください。
 - 検出結果は Python 版とほぼ同じです (同じ写真で検出の有無は一致、枠は数 px、確信度は 0.0〜0.07 の差)。
   画像の縮小方法がブラウザと OpenCV で少し違うためです。
