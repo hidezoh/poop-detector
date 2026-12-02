@@ -76,7 +76,7 @@ class FrameResult:
 
 # 通知の文面に出すときの名前。クラス名 (TARGET_CLASSES と照合する) はそのままにして、
 # 表示だけ変える。ここにないクラス (別のモデルの dog など) は、クラス名のまま出す。
-# PWA (web-camera/app.js の DISPLAY_LABELS) と同じ
+# PWA (web-camera/format.js の DISPLAY_LABELS) と同じ
 DISPLAY_LABELS = {"Poop": "💩"}
 
 

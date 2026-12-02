@@ -316,7 +316,7 @@ node --test tests/web/*.test.mjs          # ブラウザ内検出の後処理・
 ```
 src/poopcam/         main.py (ラズパイのループ) / server.py (スマホ用 FastAPI) / pipeline.py (検出〜通知の共通処理)
                      camera.py / detector.py / storage.py / config.py / notify/
-web-camera/          スマホ用 PWA (index.html / app.js / sw.js / manifest)
+web-camera/          スマホ用 PWA (index.html / app.js / sw.js / manifest。設定・表示・計算は settings.js などに分けてある)
 training/            学習・ONNX エクスポート
 scripts/             ラズパイへのインストール・起動
 systemd/             サービス定義

@@ -8,6 +8,13 @@
 // - カメラ (getUserMedia) は HTTPS か localhost でしか使えない
 
 import { BrowserDetector, Gate } from "./detector.js";
+import {
+  alertText, backendName, boxLabel, fileVideoStateText, finishText, imageResultText, isVideoFile,
+  metricsText, targetsText,
+} from "./format.js";
+import {
+  boxToScreen, captureLongSide, labelPosition, nextCaptureSide, overlayTransform, scaledSize,
+} from "./geometry.js";
 import { loadSettings, parseSound, saveSettings, settingsFromForm, tileOptions } from "./settings.js";
 import { playAlert } from "./sounds.js";
 
@@ -21,17 +28,6 @@ const settingsForm = $("settingsForm");
 
 // 1 回見つけたら、すぐ知らせる (サーバーの既定 MIN_CONSECUTIVE_HITS=1 と同じ)。同じ種類は 60 秒あける
 const MIN_HITS = 1;
-// 「自動」のときの長辺。選んだ画像・動画は、縮めると小さなフンの細部が消えて見落とすことがあるので、
-// 元の大きさで送る (4K まで)。カメラは送り続けるので軽くする (以前の既定と同じ 960)
-const AUTO_MAX_SIDE = { file: 3840, camera: 960 };
-// 送る画像の大きさの上限。サーバーが受け取る上限 (MAX_UPLOAD_BYTES、既定 5MB) より少し小さくし、
-// 超えたら縮めて作り直す
-const UPLOAD_LIMIT_BYTES = 4 * 1024 * 1024;
-const MIN_SIDE = 640;
-// 画面に出すときの名前。クラス名 (通知の判定に使う) はそのままにして、表示だけ変える。
-// ここにないクラスは、クラス名のまま出す。サーバーの通知文 (pipeline.DISPLAY_LABELS) と同じ
-const DISPLAY_LABELS = { Poop: "💩" };
-const displayLabel = (label) => DISPLAY_LABELS[label] ?? label;
 const MODEL_URL = "vendor/model.onnx";
 const NAMES_URL = "vendor/model.json";
 
@@ -186,14 +182,10 @@ function setState(text, kind = "idle") {
 function showResult(r, elapsedMs) {
   lastResult = r;
   lastResultAt = performance.now();
-  $("metrics").textContent = r.local
-    ? `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms (${r.backend}${r.tiles > 1 ? `、タイル ${r.tiles}` : ""})`
-    : `検出 ${r.detections.length} 件 / 推論 ${r.inference_ms} ms / 往復 ${Math.round(elapsedMs)} ms`;
+  $("metrics").textContent = metricsText(r, elapsedMs);
   if (r.notified.length) {
     const last = $("last");
-    last.textContent = fileVideo
-      ? `🔔 動画の ${formatTime(r.videoTime)} で、通知の条件を満たしました (確認用なので送っていません): ${r.notified.map(displayLabel).join(", ")}`
-      : `🔔 ${new Date().toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${r.notified.map(displayLabel).join(", ")}`;
+    last.textContent = alertText(r, { fileVideo });
     last.className = "alert";
     navigator.vibrate?.([200, 100, 200]);
     alertSound();
@@ -219,31 +211,21 @@ function drawOverlay() {
   // カメラの古い結果は消す (送信間隔の 2.5 倍を過ぎたら)。選んだ画像の結果は残す
   if (!showingStill && performance.now() - lastResultAt > settings.interval * 2500) return;
 
-  // video / img は object-fit: contain なので、表示されている映像の位置と倍率を求める
-  const scale = Math.min(w / mw, h / mh);
-  const offX = (w - mw * scale) / 2;
-  const offY = (h - mh * scale) / 2;
-  const k = (mw / r.width) * scale; // 送信画像座標 → 画面座標
-
+  // 位置と倍率の計算は geometry.js (video / img は object-fit: contain)
+  const t = overlayTransform(w, h, mw, mh, r.width);
   ctx.lineWidth = 3;
   ctx.font = "bold 15px system-ui, sans-serif";
   for (const d of r.detections) {
-    const [x1, y1, x2, y2] = d.box;
-    const x = offX + x1 * k;
-    const y = offY + y1 * k;
-    const bw = (x2 - x1) * k;
-    const bh = (y2 - y1) * k;
+    const box = boxToScreen(d.box, t);
     const color = r.notified.includes(d.label) ? "#ff5a4e" : "#e8a33d";
     ctx.strokeStyle = color;
-    ctx.strokeRect(x, y, bw, bh);
-    const label = `${displayLabel(d.label)} ${(d.confidence * 100).toFixed(0)}%`;
-    const tw = ctx.measureText(label).width + 10;
-    const tx = Math.max(0, Math.min(x, w - tw)); // 画面端でラベルが切れないように
-    const ty = y > 22 ? y - 22 : y;
+    ctx.strokeRect(box.x, box.y, box.w, box.h);
+    const label = boxLabel(d);
+    const pos = labelPosition(box.x, box.y, ctx.measureText(label).width, w);
     ctx.fillStyle = color;
-    ctx.fillRect(tx, ty, tw, 22);
+    ctx.fillRect(pos.x, pos.y, pos.w, 22);
     ctx.fillStyle = "#1a1411";
-    ctx.fillText(label, tx + 5, ty + 16);
+    ctx.fillText(label, pos.x + 5, pos.y + 16);
   }
 }
 
@@ -256,23 +238,20 @@ function mediaSize() {
 // ---------- キャプチャと送信 ----------
 
 /**
- * 映像・画像を JPEG にする。長辺は「送信画像の長辺」まで縮める (大きくはしない)。「自動」なら、
- * 選んだ画像 (still) と選んだ動画は元の大きさ、カメラは軽い大きさにする。
+ * 映像・画像を JPEG にする。長辺の決め方と、作り直すときの縮め方は geometry.js
+ * (選んだ画像 (still) と選んだ動画はファイルとして、それ以外はカメラとして扱う)。
  * サーバーが受け取れない大きさになったら、縮めて作り直す。
  */
 async function captureJpeg(source = video, sw = video.videoWidth, sh = video.videoHeight) {
   const fromFile = source === still || fileVideo;
-  const limit = settings.maxSide === "auto" ? AUTO_MAX_SIDE[fromFile ? "file" : "camera"] : settings.maxSide;
-  const longSide = Math.max(sw, sh);
-  let side = Math.min(limit, longSide);
+  let side = captureLongSide(settings.maxSide, fromFile, Math.max(sw, sh));
   for (;;) {
-    const ratio = side / longSide;
-    captureCanvas.width = Math.round(sw * ratio);
-    captureCanvas.height = Math.round(sh * ratio);
+    [captureCanvas.width, captureCanvas.height] = scaledSize(sw, sh, side);
     captureCanvas.getContext("2d").drawImage(source, 0, 0, captureCanvas.width, captureCanvas.height);
     const blob = await new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.85));
-    if (!blob || blob.size <= UPLOAD_LIMIT_BYTES || side <= MIN_SIDE) return blob;
-    side = Math.max(MIN_SIDE, Math.round(side * 0.75));
+    const next = blob && nextCaptureSide(side, blob.size);
+    if (!next) return blob;
+    side = next;
   }
 }
 
@@ -359,7 +338,7 @@ async function tick() {
       const at = video.currentTime; // 選んだ動画なら、このコマの再生位置で判定する
       const r = await det.detect(video, video.videoWidth, video.videoHeight, tileOptions(settings.tiles));
       if (!current()) return;
-      Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
+      Object.assign(r, { local: true, backend: backendName(det.backend) });
       if (fileVideo) judgeVideoFrame(r, at);
       else r.notified = gate.update(r.detections.map((d) => d.label));
       setState(fileVideo ? fileVideoState() : `監視中 (このブラウザの中 / ${r.backend})`, "ok");
@@ -448,14 +427,6 @@ function hideStill() {
 
 // ---------- 確認用: 動画を選んで検出 (カメラの代わりに流す。通知は送らない) ----------
 
-const formatTime = (sec) => {
-  const s = Math.max(0, Math.floor(sec || 0));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-};
-
-const isVideoFile = (file) =>
-  file.type.startsWith("video/") || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
-
 function clearFileVideo() {
   if (!fileVideoUrl) return;
   video.removeAttribute("src");
@@ -481,9 +452,7 @@ function judgeVideoFrame(r, at) {
 }
 
 function fileVideoState() {
-  const s = videoStats;
-  return `動画を検出中 ${formatTime(video.currentTime)} / ${formatTime(video.duration)} ` +
-    `(送ったコマ ${s.frames}・検出あり ${s.detected})`;
+  return fileVideoStateText(video.currentTime, video.duration, videoStats);
 }
 
 /** 動画の終わり。最後のコマは表示したまま、結果をまとめて出す。 */
@@ -493,10 +462,7 @@ function finishFileVideo() {
   inFlight = false;
   stage.classList.remove("running");
   toggleBtn.textContent = "監視を開始";
-  const s = videoStats;
-  const first = s.firstNotifiedAt === null ? "" : ` (最初は ${formatTime(s.firstNotifiedAt)})`;
-  setState(`動画の終わり: 送ったコマ ${s.frames}、検出あり ${s.detected}、` +
-    `通知の条件を満たした ${s.notified} 回${first}`, s.detected ? "ok" : "idle");
+  setState(finishText(videoStats), videoStats.detected ? "ok" : "idle");
 }
 
 async function startFileVideo(file) {
@@ -606,7 +572,7 @@ $("upload").addEventListener("change", async (ev) => {
       if (!current()) return;
       setState("検出中…", "busy");
       r = await det.detect(still, still.naturalWidth, still.naturalHeight, tileOptions(settings.tiles));
-      Object.assign(r, { local: true, backend: det.backend === "webgpu" ? "WebGPU" : "WebAssembly" });
+      Object.assign(r, { local: true, backend: backendName(det.backend) });
       elapsedMs = r.inference_ms;
     } else {
       ({ result: r, elapsedMs } = await sendHttp(
@@ -616,7 +582,7 @@ $("upload").addEventListener("change", async (ev) => {
     if (!current()) return;
     showResult(r, elapsedMs);
     const n = r.detections.length;
-    setState(n ? `画像から ${n} 件検出しました (通知・音は出しません)` : "画像からは検出されませんでした", n ? "ok" : "idle");
+    setState(imageResultText(n), n ? "ok" : "idle");
     $("last").textContent = "";
   } catch (e) {
     if (current()) setState(`エラー: ${e.message}`, "error");
@@ -716,7 +682,7 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
 }
 
 const showTargets = (info) => {
-  $("metrics").textContent = `検出対象: ${(info.target_classes || info.names).join(", ") || "すべて"}`;
+  $("metrics").textContent = targetsText(info);
 };
 
 if (settings.transport === "browser") {
