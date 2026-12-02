@@ -2,6 +2,8 @@
 
 古いスマホのブラウザ (web-camera/ の PWA) からフレームを受け取り、検出して結果を返す。
 検出したら pipeline 経由で LINE / FCM に通知する (クールダウンはカメラ ID ごと)。
+RTSP_URL を設定すると、サーバーにつないだカメラ (Tapo など) の最新のコマを、JPEG で PWA に配る
+(見ている人がいる間だけカメラを読む。relay.FrameRelay)。
 
 エンドポイント:
     GET  /               PWA (web-camera/) を配信
@@ -9,6 +11,10 @@
     POST /api/detect     multipart の image (JPEG/PNG) を受けて検出結果を返す
     WS   /ws/detect      最初に {"token": ...} を送り、{"ready": true} の後は
                          バイナリで JPEG を送ると 1 枚ごとに JSON で結果を返す
+    GET  /api/cameras    サーバーにつないだカメラの一覧 (RTSP_URL がなければ空)
+    GET  /api/frame      サーバーにつないだカメラの最新のコマ (JPEG)。ヘッダー X-Frame-Seq は
+                         コマの通し番号 (同じコマなら同じ番号)、X-Frame-Age は届いてからの秒数。
+                         まだ届いていない・古すぎるときは 503 と {"detail", "reason"}
 
 認証: SERVER_API_TOKEN を設定すると、HTTP は `Authorization: Bearer <token>`、
 WebSocket は接続直後の {"token": "<token>"} が必要になる (URL に入れるとログに残るため使わない)。
@@ -29,7 +35,8 @@ import ipaddress
 import logging
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -47,13 +54,15 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from poopcam.camera import LoopingVideoCapture, RtspCamera, mask_url
 from poopcam.config import Settings, get_settings
 from poopcam.pipeline import DetectionPipeline, FrameResult
+from poopcam.relay import FrameRelay, FrameUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +73,10 @@ MAX_IMAGE_PIXELS = 4096 * 4096
 PUBLIC_API_PATHS = frozenset({"/api/health"})
 # multipart の区切りと camera_id などのフォーム項目の分 (画像そのものの上限は MAX_UPLOAD_BYTES)
 MULTIPART_OVERHEAD_BYTES = 64 * 1024
+# 映像の要求が途絶えたカメラを閉じるかを、この間隔で確かめる
+RELAY_CHECK_SEC = 5.0
+# 配るコマは、ブラウザにも途中 (Cloudflare) にも残さない
+FRAME_CACHE_CONTROL = "no-store"
 # PWA の静的ファイルに付けるヘッダー。
 # Cloudflare の公開版 (docs/deploy-cloudflare.md の _headers) とそろえる
 PWA_HEADERS = {
@@ -222,9 +235,37 @@ def result_to_json(result: FrameResult, frame: np.ndarray) -> dict[str, Any]:
     }
 
 
+async def close_idle_camera(relay: FrameRelay, every_sec: float = RELAY_CHECK_SEC) -> None:
+    """映像の要求が途絶えたカメラを閉じる (背景のタスク)。"""
+    while True:
+        await asyncio.sleep(every_sec)
+        try:
+            await asyncio.to_thread(relay.close_if_idle)
+        except Exception as e:  # 止まると、カメラを閉じなくなる。URL が入りうるので型の名前だけ
+            logger.error("カメラを閉じる処理で想定外のエラー (%s)", type(e).__name__)
+
+
 def create_app(settings: Settings, pipeline: DetectionPipeline,
-               web_dir: Path | None = None) -> FastAPI:
-    app = FastAPI(title="poopcam", version="0.1.0")
+               web_dir: Path | None = None, *, relay: FrameRelay | None = None) -> FastAPI:
+    # 起動している間ずっと動かす背景のタスク。lifespan で始め、終わるときに止める。
+    # ほかの背景の処理 (モデルの確認など) も、ここに足す
+    background: list[Callable[[], Coroutine[Any, Any, None]]] = []
+    if relay is not None:
+        background.append(lambda: close_idle_camera(relay))
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        tasks = [asyncio.create_task(job()) for job in background]
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if relay is not None:
+                await asyncio.to_thread(relay.close)
+
+    app = FastAPI(title="poopcam", version="0.1.0", lifespan=lifespan)
     token = settings.server_api_token.get_secret_value() if settings.server_api_token else None
     max_bytes = settings.max_upload_bytes
 
@@ -252,6 +293,34 @@ def create_app(settings: Settings, pipeline: DetectionPipeline,
             "target_classes": sorted(pipeline.detector.target_classes or []),
             "auth_required": token is not None,
         }
+
+    @app.get("/api/cameras", dependencies=[Depends(require_token)])
+    def cameras() -> dict[str, Any]:
+        # トークンが要る (家にカメラがあることを、外に知らせない)。/api/health には出さない
+        if relay is None:
+            return {"cameras": []}
+        return {"cameras": [
+            {"id": "server", "label": "サーバーにつないだカメラ", "frame_path": "api/frame"},
+        ]}
+
+    @app.get("/api/frame", dependencies=[Depends(require_token)])
+    async def frame() -> Response:
+        if relay is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND,
+                                "サーバーにつないだカメラがありません (RTSP_URL が未設定)")
+        try:
+            # 4K のコマを JPEG にするのに 10〜30 ms ほどかかる。イベントループを止めないよう
+            # スレッドで
+            f = await asyncio.to_thread(relay.frame)
+        except FrameUnavailable as e:
+            return JSONResponse({"detail": e.message, "reason": e.reason},
+                                status.HTTP_503_SERVICE_UNAVAILABLE,
+                                headers={"Cache-Control": FRAME_CACHE_CONTROL})
+        return Response(f.jpeg, media_type="image/jpeg", headers={
+            "Cache-Control": FRAME_CACHE_CONTROL,
+            "X-Frame-Seq": str(f.seq),
+            "X-Frame-Age": f"{f.age_sec:.2f}",
+        })
 
     @app.post("/api/detect", dependencies=[Depends(require_token)])
     async def detect(
@@ -324,7 +393,26 @@ def check_exposure(host: str, settings: Settings) -> None:
         )
 
 
-def create_app_from_settings(settings: Settings | None = None, *, dry_run: bool = False) -> FastAPI:
+def build_relay(settings: Settings, video: str | None = None) -> FrameRelay | None:
+    """RTSP_URL があれば、そのカメラを配る FrameRelay を作る。
+
+    video を渡すと、RTSP のカメラの代わりに録画を繰り返し流す (確かめる用。RTSP_URL は要らない)。
+    """
+    if video is not None:
+        if not Path(video).is_file():
+            raise SystemExit(f"録画がありません: {video}")
+        return FrameRelay(
+            lambda: RtspCamera(video, capture_factory=lambda _u: LoopingVideoCapture(video)),
+            name=f"録画 {Path(video).name}", jpeg_quality=settings.frame_jpeg_quality)
+    if settings.rtsp_url is None:
+        return None
+    url = settings.rtsp_url.get_secret_value()
+    return FrameRelay(lambda: RtspCamera(url), name=mask_url(url),
+                      jpeg_quality=settings.frame_jpeg_quality)
+
+
+def create_app_from_settings(settings: Settings | None = None, *, dry_run: bool = False,
+                             video: str | None = None) -> FastAPI:
     from poopcam.main import build_detector, build_notifiers
     from poopcam.storage import ImageStorage
 
@@ -340,7 +428,11 @@ def create_app_from_settings(settings: Settings | None = None, *, dry_run: bool 
     )
     if s.server_api_token is None:
         logger.warning("SERVER_API_TOKEN が未設定です。外部公開する場合は必ず設定してください")
-    return create_app(s, pipeline, s.web_camera_dir)
+    relay = build_relay(s, video)
+    if relay is not None:
+        logger.info("サーバーにつないだカメラの映像を配ります (見ている人がいる間だけ読む): %s",
+                    relay.name)
+    return create_app(s, pipeline, s.web_camera_dir, relay=relay)
 
 
 def cli(argv: list[str] | None = None) -> None:
@@ -354,13 +446,16 @@ def cli(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--dry-run", action="store_true", help="通知を送らない")
+    parser.add_argument(
+        "--video", help="RTSP のカメラの代わりに、録画を繰り返し流して配る (確かめる用。"
+        "GET /api/frame)。RTSP_URL より優先する")
     args = parser.parse_args(argv)
 
     s = get_settings()
     setup_logging(s)
     host = args.host or s.server_host
     check_exposure(host, s)
-    app = create_app_from_settings(s, dry_run=args.dry_run)
+    app = create_app_from_settings(s, dry_run=args.dry_run, video=args.video)
     uvicorn.run(app, host=host, port=args.port or s.server_port,
                 proxy_headers=True, log_level=s.log_level.lower())
 

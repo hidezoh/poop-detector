@@ -143,7 +143,7 @@ poopcam --video rec.mp4 --dry-run      # 録画をカメラの代わりに流し
 | 変数 | 既定値 | 説明 |
 |---|---|---|
 | `CAMERA_BACKEND` | `opencv` | `opencv` (USB) / `picamera2` (カメラモジュール) / `rtsp` (IP カメラ) |
-| `RTSP_URL` | (なし) | `CAMERA_BACKEND=rtsp` のときの URL (パスワードが入る)。下の「IP カメラ」を参照 |
+| `RTSP_URL` | (なし) | `CAMERA_BACKEND=rtsp` のときの URL (パスワードが入る)。設定すると `poopcam-server` も映像を配る。下の「IP カメラ」を参照 |
 | `MODEL_PATH` | `src/poopcam/models/yolov8n.onnx` | ONNX モデル |
 | `TARGET_CLASSES` | `["dog"]` | 通知対象クラス (大文字・小文字を区別)。同梱の `poop.onnx` なら `["Poop"]` |
 | `CONFIDENCE_THRESHOLD` | `0.5` | 信頼度の閾値 |
@@ -170,6 +170,36 @@ RTSP で映像を読めるカメラなら、そのまま使えます。Tapo の�
    RTSP_URL=rtsp://ユーザー名:パスワード@192.168.0.10:554/stream1
    ```
 3. RTSP は、カメラと同じネットワークの中だけで使ってください (ルーターでポートを転送して、インターネットに出さない)。
+
+**スマホモードのサーバー (`poopcam-server`) から、映像をブラウザに配る**: ブラウザは RTSP を直接受け取れないので、
+`RTSP_URL` を設定した `poopcam-server` が、最新のコマを JPEG にして配ります (`GET /api/frame`)。
+PWA でこの映像を選んで、ブラウザの中で検出する設定は、これから足します (#44)。
+
+```dotenv
+RTSP_URL=rtsp://ユーザー名:パスワード@192.168.0.10:554/stream1
+SERVER_API_TOKEN=...          # /api/frame・/api/cameras に要る
+FRAME_JPEG_QUALITY=85         # 配る JPEG の画質 (1〜100)。下げると通信量が減る
+```
+
+```bash
+poopcam-server --dry-run
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/cameras   # つないだカメラの一覧
+curl -D - -o frame.jpg -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/frame
+poopcam-server --dry-run --video rec.mp4    # カメラの代わりに、録画を繰り返し流して配る (確かめる用)
+```
+
+- **見ている人がいる間だけ、カメラを読みます。** 最初の `/api/frame` でつなぎ、90 秒要求がなければ閉じます
+  (4K の H.265 を解き続けるのは重いため)。つないだ直後は、映像が届くまで 503 (`"reason": "starting"`) を返します。
+  映像が 15 秒以上届かないとき (カメラにつながらない) も 503 (`"reason": "stale"`) です。
+- ヘッダー `X-Frame-Seq` はコマの番号で、新しいコマが届くまでは同じ番号・同じ JPEG を返します。同じ番号のコマは
+  検出し直さないでください (同じ 1 コマを「続けて見つけた」と数えて、誤って通知しないため)。`X-Frame-Age` は、
+  コマが届いてからの秒数です。
+- **Cloudflare Tunnel を通して開くと、映像のコマが家の外 (Cloudflare) を往復します。** スマホが同じ LAN にいても同じです。
+  4K の JPEG は 1 コマ約 1.2MB なので、3 秒ごとに 1 台で、1 時間に約 1.4GB になります
+  ([docs/decisions.md](docs/decisions.md) の「サーバーから配る映像の通信量」)。
+- Tapo の RTSP は、同時につなげる数に上限があります。同じマシンでラズパイモード (`poopcam`) と `poopcam-server` の
+  両方を動かすと、2 本つながります。
+- RTSP の URL のパスワードは、ログに出しません (スキームとホスト:ポートだけを出します)。
 
 **高解像度の映像で、小さなフンが見つからないとき**: 画像全体をモデルの入力 (640px) に縮めると、4K の映像の中のフンは数十 px になります。同梱モデルの学習データのフンは、640px に換算して中央値が約 86px なので、小さすぎて見つかりません。床の部分だけを切り出して、タイルに分けると、元の解像度に近い大きさで検出できます。
 
@@ -300,6 +330,8 @@ python scripts/prepare_web.py      # web-camera/vendor/ に ONNX Runtime Web と
 | GET | `/api/health` | 死活確認・検出対象クラス |
 | POST | `/api/detect` | multipart の `image` (と `camera_id`) を受けて検出結果を返す |
 | WS | `/ws/detect?camera_id=..` | 最初に `{"token": ".."}` を送り、`{"ready": true}` の後は JPEG をバイナリで送ると 1 枚ごとに JSON で結果を返す |
+| GET | `/api/cameras` | サーバーにつないだカメラ (`RTSP_URL`) の一覧。なければ `{"cameras": []}` |
+| GET | `/api/frame` | サーバーにつないだカメラの最新のコマ (JPEG)。ヘッダー `X-Frame-Seq` (番号)・`X-Frame-Age` (秒)。まだ届いていない・古すぎるときは 503 |
 
 認証は HTTP が `Authorization: Bearer <token>`、WebSocket が接続直後の最初のメッセージ `{"token": "<token>"}` です
 (トークンを URL に入れるとアクセスログに残るため)。画像は JPEG / PNG、5MB 以下・4096×4096 画素以下に限ります。
@@ -330,7 +362,7 @@ CI では、スキップしたテストがあると失敗にします。
 
 ```
 src/poopcam/         main.py (ラズパイのループ) / server.py (スマホ用 FastAPI) / pipeline.py (検出〜通知の共通処理)
-                     camera.py / detector.py / storage.py / config.py / notify/
+                     camera.py / relay.py (カメラの映像を配る) / detector.py / storage.py / config.py / notify/
 web-camera/          スマホ用 PWA (index.html / app.js / sw.js / manifest。設定・表示・計算は settings.js などに分けてある)
 training/            学習・ONNX エクスポート
 scripts/             ラズパイへのインストール・起動
