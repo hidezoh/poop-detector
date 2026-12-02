@@ -86,9 +86,11 @@ def test_other_model_in_vendor_is_replaced(tmp_path, manifest, onnx_names):
     vendor = tmp_path / "vendor"
     vendor.mkdir()
     (vendor / "model.onnx").write_bytes(b"old-model")
-    prepare_web.prepare_model(vendor, manifest_path=manifest, 
+    prepare_web.prepare_model(vendor, manifest_path=manifest,
                               session=FakeSession(FakeResponse(BODY)))
     assert (vendor / "model.onnx").read_bytes() == BODY
+    assert read_model_json(vendor)["sha256"] == DIGEST
+    assert sorted(p.name for p in vendor.iterdir()) == ["model.json", "model.onnx"]
 
 
 def test_download_failure_keeps_previous_files(tmp_path, manifest, onnx_names):
@@ -107,17 +109,23 @@ def test_download_failure_keeps_previous_files(tmp_path, manifest, onnx_names):
 def test_names_must_match_onnx_metadata(tmp_path, manifest, onnx_names):
     onnx_names["value"] = ["Poop", "Home"]
     vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "model.onnx").write_bytes(b"old-model")
+    (vendor / "model.json").write_text("{}", encoding="utf-8")
     with pytest.raises(SystemExit, match="names"):
         prepare_web.prepare_model(vendor, manifest_path=manifest,
                                   session=FakeSession(FakeResponse(BODY)))
-    assert not (vendor / "model.json").exists()
+    # model.onnx と model.json の組み合わせがずれないように、どちらも前のまま残す
+    assert (vendor / "model.onnx").read_bytes() == b"old-model"
+    assert (vendor / "model.json").read_text(encoding="utf-8") == "{}"
+    assert sorted(p.name for p in vendor.iterdir()) == ["model.json", "model.onnx"]
 
 
 def test_works_without_onnxruntime(tmp_path, manifest, onnx_names):
     # GitHub Actions などで onnxruntime を入れなくても、一覧ファイルの names で書き出せる
     onnx_names["value"] = None
     vendor = tmp_path / "vendor"
-    prepare_web.prepare_model(vendor, manifest_path=manifest, 
+    prepare_web.prepare_model(vendor, manifest_path=manifest,
                               session=FakeSession(FakeResponse(BODY)))
     assert read_model_json(vendor)["names"] == ["Home", "Poop"]
 
@@ -128,8 +136,8 @@ def test_target_can_be_overridden_but_must_exist(tmp_path, manifest, onnx_names)
                                      session=FakeSession(FakeResponse(BODY)))
     assert info["target_classes"] == ["Home", "Poop"]
     with pytest.raises(SystemExit, match="dog"):
-        prepare_web.prepare_model(vendor, manifest_path=manifest, target=["dog"],
-                                  session=FakeSession())
+        prepare_web.prepare_model(tmp_path / "other", manifest_path=manifest, target=["dog"],
+                                  session=FakeSession())  # 取得する前に断る
 
 
 def test_manifest_pointing_elsewhere_is_refused_before_download(tmp_path, manifest):

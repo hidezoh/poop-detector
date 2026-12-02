@@ -73,15 +73,20 @@ def fetch_ort(vendor: Path, session: requests.Session) -> None:
 
 
 def fetch_release_model(vendor: Path, manifest: ModelManifest, session: requests.Session) -> Path:
-    """一覧ファイルの版を vendor/model.onnx に取得する (すでに同じものがあれば取得しない)。"""
+    """一覧ファイルの版を取得し、そのファイルを返す。
+
+    vendor/model.onnx がすでに同じ版なら、取得せずにそれを返す。違えば vendor/model.onnx.new に
+    取得する (確かめ終わるまで、今の model.onnx を置き換えない)。
+    """
     dest = vendor / "model.onnx"
     file_name = manifest.url.rsplit("/", 1)[-1]
     if dest.exists() and file_sha256(dest) == manifest.sha256:
         print(f"  済み  {file_name}")
-    else:
-        print(f"  取得  {file_name}")
-        download(manifest.url, dest, manifest.sha256, size=manifest.size, session=session)
-    return dest
+        return dest
+    print(f"  取得  {file_name}")
+    staged = vendor / "model.onnx.new"
+    download(manifest.url, staged, manifest.sha256, size=manifest.size, session=session)
+    return staged
 
 
 def class_names(model: Path) -> list[str] | None:
@@ -99,6 +104,23 @@ def check_targets(targets: list[str], names: list[str]) -> None:
     unknown = set(targets) - set(names)
     if unknown:
         raise SystemExit(f"モデルにないクラスです: {sorted(unknown)} (あるのは {names})")
+
+
+def check_onnx_names(model: Path, names: list[str]) -> None:
+    """一覧ファイルの names が ONNX のクラス名と同じかを確かめる (onnxruntime がなければ飛ばす)。"""
+    onnx_names = class_names(model)
+    if onnx_names is None:
+        print("  onnxruntime がないので、ONNX のクラス名との照合は飛ばします")
+    elif onnx_names != names:
+        raise SystemExit(
+            f"一覧ファイルの names {names} が、モデルのクラス名 {onnx_names} と違います"
+        )
+
+
+def write_json(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
 
 
 def prepare_model(
@@ -120,17 +142,18 @@ def prepare_model(
         manifest = load_manifest(manifest_path)
         print(f"モデル {manifest.name} v{manifest.version} ({manifest.label}。一覧ファイル "
               f"{manifest_path.name})")
-        fetch_release_model(vendor, manifest, session or requests.Session())
         names = list(manifest.names)
-        onnx_names = class_names(dest)
-        if onnx_names is None:
-            print("  onnxruntime がないので、ONNX のクラス名との照合は飛ばします")
-        elif onnx_names != names:
-            raise SystemExit(
-                f"一覧ファイルの names {names} が、モデルのクラス名 {onnx_names} と違います"
-            )
         targets = target or list(manifest.target_classes)
-        check_targets(targets, names)
+        check_targets(targets, names)  # 取得する前に断る
+        fetched = fetch_release_model(vendor, manifest, session or requests.Session())
+        try:
+            check_onnx_names(fetched, names)
+            if fetched != dest:
+                fetched.replace(dest)
+        finally:
+            # 確かめられなかったときは、今の model.onnx と model.json をそのまま残す
+            if fetched != dest:
+                fetched.unlink(missing_ok=True)
         info = {
             "names": names,
             "target_classes": targets,
@@ -160,9 +183,7 @@ def prepare_model(
             "sha256": file_sha256(dest),
             "recommended": None,
         }
-    (vendor / "model.json").write_text(
-        json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    write_json(vendor / "model.json", info)
     return info
 
 
