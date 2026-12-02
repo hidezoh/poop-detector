@@ -9,10 +9,12 @@
 // - カメラ (getUserMedia) は HTTPS か localhost でしか使えない
 
 import { Alarm, RINGING, SILENCED, clearSecFor, targetLabels } from "./alarm.js";
-import { BrowserDetector, Gate } from "./detector.js";
+import { BrowserDetector, Gate, ModelMissingError, fetchModelInfo } from "./detector.js";
 import {
-  alertText, backendName, boxLabel, fileVideoStateText, finishText, foundText, imageResultText, isVideoFile,
-  metricsText, silencedText, stopAlarmText, targetsText, tileText,
+  CONNECTING_TEXT, MODEL_MISSING_NOTE, MODEL_MISSING_TEXT, PREPARING_TEXT, SERVER_LOST_TEXT, TOKEN_NEEDED_TEXT,
+  alertText, backendName, boxLabel, detailRows, fileVideoStateText, finishText, foundText, idleText,
+  imageResultText, isVideoFile, placeHintText, reconnectingText, resultText, silencedText, stopAlarmText,
+  targetsText, tileText, watchingText,
 } from "./format.js";
 import {
   boxToScreen, captureLongSide, labelPosition, nextCaptureSide, overlayTransform, scaledSize, tileSeams,
@@ -28,6 +30,7 @@ const toggleBtn = $("toggle");
 const settingsDialog = $("settings");
 const settingsForm = $("settingsForm");
 const stopAlarmBtn = $("stopAlarm");
+const detailsBox = $("details");
 
 // 選んだ動画で「通知の条件を満たした」かを数える (サーバーの既定 MIN_CONSECUTIVE_HITS=1 と同じ)
 const MIN_HITS = 1;
@@ -59,24 +62,49 @@ let fileVideoUrl = null;
 let videoGate = null;
 let videoStats = null;
 let serverless = false;   // 検出サーバーがない (静的ホスティングなど) → ブラウザ内で検出する
+// サーバーがないのは、つながらないため (応答がない・5xx)。false なら、サーバーのない静的ホスティング (公開版)
+let serverDown = false;
 let detectorPromise = null;
+let detectorReady = false; // 検出器を読み込み終えた (「AI を準備しています」を出さない)
 let audioCtx = null;
 // 見えている間、音を鳴らし続ける (監視・選んだ動画を始めるたびに作り直す)
 let alarm = null;
 let serverTargets = null; // サーバーの対象のクラス (/api/health の target_classes)
 let soundError = false;   // 鳴らせなかったことを、1 回だけ表示する
+let targetsLine = "—";    // 結果の行に、監視していないときに出す「見つけるもの」
+let modelInfo = null;     // ブラウザ内検出のモデル (vendor/model.json)
+// 状態の欄の「詳しく」に出す技術的な情報 (サーバーを確かめた結果・AI の準備の段階・最後の結果・エラー)
+const diag = { server: null, loading: null, result: null, error: null, note: null };
 
-const useBrowser = () => settings.transport === "browser" || serverless;
+/**
+ * 見張る場所 (format.js の watchingText など)。「サーバー」を選んでいても、サーバーがなければこのスマホの中で
+ * 検出する。サーバーのない公開版は "phone"、サーバーにつながらないときは "fallback"。
+ */
+function place() {
+  if (settings.place === "phone") return "phone";
+  if (serverless) return serverDown ? "fallback" : "phone";
+  return "server";
+}
+const useBrowser = () => place() !== "server";
 
-/** モデルと ONNX Runtime Web を最初の 1 回だけ読み込む。 */
+/** モデルと ONNX Runtime Web を最初の 1 回だけ読み込む。読み込みの段階は「詳しく」に出す。 */
 function getDetector() {
   detectorPromise ??= BrowserDetector.create({
     modelUrl: MODEL_URL,
     namesUrl: NAMES_URL,
     backend: settings.backend,
-    onStatus: (t) => setState(t, "busy"),
-  }).catch((e) => {
+    onStatus: (t) => {
+      diag.loading = t;
+      setState(PREPARING_TEXT, "busy");
+    },
+  }).then((det) => {
+    detectorReady = true;
+    diag.loading = null;
+    modelInfo = det.info;
+    return det;
+  }, (e) => {
     detectorPromise = null; // 次の操作でやり直せるように
+    diag.loading = null;
     throw e;
   });
   return detectorPromise;
@@ -86,40 +114,52 @@ function getDetector() {
 async function releaseDetector() {
   const pending = detectorPromise;
   detectorPromise = null;
+  detectorReady = false;
   if (!pending) return;
   try {
     await (await pending).release();
   } catch { /* 読み込みに失敗していた */ }
 }
 
-async function fetchModelInfo() {
-  const res = await fetch(NAMES_URL);
-  if (!res.ok) throw new Error(`vendor/model.json がありません (${res.status})`);
-  return res.json();
+/** vendor/model.json を読んで覚える (「詳しく」にモデルを出す)。 */
+async function loadModelInfo() {
+  modelInfo = await fetchModelInfo(NAMES_URL);
+  return modelInfo;
 }
 
 /**
- * 検出サーバーがあるかを確かめて serverless を決める (読み込み時と、監視・画像の検出を始めるたび)。
+ * 検出サーバーがあるかを確かめて serverless・serverDown を決める (読み込み時と、監視・画像の検出を始めるたび)。
  * 一度つながらなかっただけで、そのあとずっとブラウザ内の検出 (LINE / FCM に通知しない) に
  * ならないように、毎回確かめ直す。
- * 戻り値: { health } サーバーあり / { model } サーバーなし・モデルあり / {} どちらもない
+ * api/health が 404 か HTML (静的ホスティング。公開版は 404) ならサーバーのないページ、それ以外 (応答がない・5xx。
+ * Cloudflare Tunnel の先のサーバーが止まっていると 502 / 530) なら、サーバーにつながらないとみなす。
+ * 戻り値: { health } サーバーあり / { model } サーバーなし・モデルあり / { error } どちらもない
  */
 async function probeServer() {
+  let down = null; // つながらない理由 (null はサーバーのないページ)
   try {
     const res = await fetch("api/health", { cache: "no-store" });
-    if (!res.ok) throw new Error(String(res.status));
-    const health = await res.json(); // 静的ホスティングが HTML を返したときはここで失敗する
-    serverless = false;
-    serverTargets = new Set(health.target_classes ?? []);
-    return { health };
-  } catch { /* 検出サーバーがない (静的ホスティングなど) */ }
+    if (res.ok) {
+      const health = await res.json(); // 静的ホスティングが HTML を返したときはここで失敗する
+      serverless = false;
+      serverDown = false;
+      serverTargets = new Set(health.target_classes ?? []);
+      diag.server = "つながっています";
+      return { health };
+    }
+    if (res.status !== 404) down = `api/health が ${res.status}`;
+  } catch (e) {
+    if (!(e instanceof SyntaxError)) down = `api/health: ${e.message}`;
+  }
+  serverDown = down !== null;
+  diag.server = down ? `つながりません (${down})` : "なし (api/health が 404 か HTML。静的ホスティング)";
   try {
-    const model = await fetchModelInfo();
+    const model = await loadModelInfo();
     serverless = true;
     return { model };
-  } catch {
+  } catch (e) {
     serverless = false;
-    return {};
+    return { error: e };
   }
 }
 
@@ -208,8 +248,17 @@ $("settingsBtn").addEventListener("click", () => {
   for (const [k, v] of Object.entries(settings)) {
     if (settingsForm.elements[k]) settingsForm.elements[k].value = v;
   }
+  showPlaceHint();
   settingsDialog.showModal();
 });
+
+/** 「見張る場所」で「サーバー」を選んでいても、サーバーがなくてこのスマホの中で見張るときは、そう書き添える。 */
+function showPlaceHint() {
+  const hint = $("placeHint");
+  hint.textContent = settingsForm.elements.place.value === "server" && serverless ? placeHintText(place()) : "";
+  hint.hidden = !hint.textContent;
+}
+settingsForm.elements.place.addEventListener("change", showPlaceHint);
 
 // 設定の画面で選んでいる音を、保存する前に鳴らしてみる
 $("testSound").addEventListener("click", () => {
@@ -223,22 +272,25 @@ $("testSound").addEventListener("click", () => {
 settingsDialog.addEventListener("close", async () => {
   if (settingsDialog.returnValue !== "save") return;
   const previous = settings;
-  settings = settingsFromForm(settingsForm.elements);
+  settings = settingsFromForm(settingsForm.elements, settings);
   saveSettings(settings);
   // 選んだ動画を流している間は止めない (送信間隔・画像の大きさは、次のコマから新しい設定を使う)。
   // 止めて start() し直すと、動画ではなくカメラが起動してしまう
   const wasRunning = (running || starting) && !fileVideo;
-  // 動画を流したまま、送信方法をサーバーへ変えたときは、サーバーがあるかを確かめ直す。
-  // 「このブラウザの中で検出」で始めたときは確かめていないので、サーバーがない (静的ホスティング) のに
+  // 何もしていない (監視・選んだ画像や動画の結果を出していない) なら、止まっているときの表示を出し直す
+  // (見張る場所やトークンを変えたとき)
+  const idle = !running && !starting && !fileVideo && !showingStill;
+  // 動画を流したまま、見張る場所をサーバーへ変えたときは、サーバーがあるかを確かめ直す。
+  // 「このスマホ」で始めたときは確かめていないので、サーバーがない (静的ホスティング) のに
   // 送り続けてしまう。ないと分かれば、ブラウザの中での検出を続ける
-  if (fileVideo && (running || starting) && settings.transport !== "browser"
-      && settings.transport !== previous.transport) {
+  if (fileVideo && (running || starting) && settings.place === "server" && previous.place !== "server") {
     await probeServer();
   }
   if (wasRunning) await stop();
   // 実行環境を変えたときだけ作り直す (送信間隔などを変えただけなら、モデルを読み直さない)
   if (settings.backend !== previous.backend) await releaseDetector();
   if (wasRunning) await start(); // 設定を反映して再起動
+  else if (idle) await showIdle();
 });
 
 // ---------- 状態表示 ----------
@@ -246,12 +298,57 @@ settingsDialog.addEventListener("close", async () => {
 function setState(text, kind = "idle") {
   $("state").textContent = text;
   $("dot").className = `dot ${kind}`;
+  renderDetails();
 }
+
+/** エラーを出す。モデルがないときは一般向けの文を出し、置き方 (開発者向け) は「詳しく」に出す。 */
+function showError(e) {
+  diag.error = e.detail ?? e.message;
+  if (e instanceof ModelMissingError) {
+    diag.note = MODEL_MISSING_NOTE;
+    setState(MODEL_MISSING_TEXT, "error");
+  } else {
+    setState(`エラー: ${e.message}`, "error");
+  }
+}
+
+/** 結果の行に「見つけるもの」を出す (開いたとき・監視を止めたとき・選んだ画像の検出)。 */
+function showTargets(info) {
+  if (info) targetsLine = targetsText(info);
+  $("result").textContent = targetsLine;
+}
+
+/** 「詳しく」を開いているときだけ、技術的な情報 (format.js の detailRows) を書き直す。 */
+function renderDetails() {
+  if (!detailsBox.open) return;
+  const list = $("detailList");
+  list.textContent = "";
+  const rows = detailRows({ ...diag, place: place(), transport: settings.transport, model: modelInfo });
+  for (const [key, value] of rows) {
+    const dt = document.createElement("dt");
+    dt.textContent = key;
+    const dd = document.createElement("dd");
+    dd.textContent = value; // サーバーのエラーの文が入るので、HTML としては扱わない
+    list.append(dt, dd);
+  }
+}
+
+// 「詳しく」を開いているかは、端末に覚えておく (settings.js)
+detailsBox.open = settings.showDetails;
+detailsBox.addEventListener("toggle", () => {
+  if (settings.showDetails !== detailsBox.open) {
+    settings = { ...settings, showDetails: detailsBox.open };
+    saveSettings(settings);
+  }
+  renderDetails();
+});
 
 function showResult(r, elapsedMs) {
   lastResult = r;
   lastResultAt = performance.now();
-  $("metrics").textContent = metricsText(r, elapsedMs);
+  diag.result = { ...r, elapsedMs };
+  if (showingStill) showTargets();
+  else $("result").textContent = resultText(r.detections, { fileVideo, videoTime: r.videoTime });
   // 音とバイブは alarm が鳴らす (見えている間、鳴らし続ける)。ここでは文だけ出す
   const last = $("last");
   if (r.notified.length) {
@@ -262,6 +359,7 @@ function showResult(r, elapsedMs) {
     last.className = "alert";
   }
   drawOverlay();
+  renderDetails();
 }
 
 // ---------- オーバーレイ ----------
@@ -374,7 +472,13 @@ async function sendHttp(blob, { notify = true } = {}) {
   if (!notify) body.append("notify", "false");
   const headers = settings.token ? { Authorization: `Bearer ${settings.token}` } : {};
   const started = performance.now();
-  const res = await fetch("api/detect", { method: "POST", body, headers });
+  let res;
+  try {
+    res = await fetch("api/detect", { method: "POST", body, headers });
+  } catch (e) {
+    // 状態の欄には一般向けの文を出し、元のエラー (「Failed to fetch」など) は「詳しく」に出す
+    throw Object.assign(new Error(SERVER_LOST_TEXT), { detail: `api/detect: ${e.message}` });
+  }
   if (res.status === 401) throw new Error("トークンが違います (設定を確認)");
   if (!res.ok) throw new Error(`サーバーエラー ${res.status}`);
   const result = await res.json();
@@ -400,15 +504,15 @@ function connectWs() {
   sock.onopen = () => {
     if (!current()) return;
     sock.send(JSON.stringify({ token: settings.token || "" }));
-    setState("認証中…", "busy");
+    setState(CONNECTING_TEXT, "busy"); // 認証を待っている
   };
   sock.onmessage = (ev) => {
     if (!current()) return;
     const r = JSON.parse(ev.data);
-    if (r.ready) { wsReady = true; wsRetry = 0; setState("監視中 (WebSocket)", "ok"); return; }
+    if (r.ready) { wsReady = true; wsRetry = 0; setState(watchingText("server"), "ok"); return; }
     inFlight = false;
-    if (r.error) { setState(`エラー: ${r.error}`, "error"); return; }
-    setState("監視中 (WebSocket)", "ok");
+    if (r.error) { showError(new Error(r.error)); return; }
+    setState(watchingText("server"), "ok");
     feedAlarm(r, serverTargets);
     showResult(r, performance.now() - wsSentAt);
   };
@@ -420,7 +524,7 @@ function connectWs() {
     if (ev.code === 1008) { setState("トークンが違います (設定を確認)", "error"); return; }
     // 指数バックオフで再接続 (最大 30 秒)
     const wait = Math.min(30000, 1000 * 2 ** wsRetry++);
-    setState(`再接続待ち (${Math.round(wait / 1000)} 秒)`, "error");
+    setState(reconnectingText(Math.round(wait / 1000)), "error");
     wsRetryTimer = setTimeout(() => {
       wsRetryTimer = null;
       if (running) connectWs();
@@ -457,10 +561,10 @@ async function tick() {
         feedAlarm(r, det.targets);
         r.notified = r.rang; // ブラウザ内検出は LINE / FCM に通知しない。鳴らし始めたことを「検出」として出す
       }
-      setState(fileVideo ? fileVideoState() : `監視中 (このブラウザの中 / ${r.backend})`, "ok");
+      setState(fileVideo ? fileVideoState() : watchingText(place()), "ok");
       showResult(r, r.inference_ms);
     } catch (e) {
-      if (current()) setState(`エラー: ${e.message}`, "error");
+      if (current()) showError(e);
     } finally {
       if (id === startId) inFlight = false;
     }
@@ -477,7 +581,7 @@ async function tick() {
       setState(fileVideoState(), "ok");
       showResult(result, elapsedMs);
     } catch (e) {
-      if (current()) setState(`エラー: ${e.message}`, "error");
+      if (current()) showError(e);
     } finally {
       if (id === startId) inFlight = false;
     }
@@ -497,10 +601,10 @@ async function tick() {
       wsSentAt = performance.now();
       sock.send(data); // inFlight は onmessage で解除
     } else {
-      setState("送信中…", "busy");
+      // 送っている間も、状態の文は変えない (送るたびに文の長さが変わり、画面が上下に揺れないように)
       const { result, elapsedMs } = await sendHttp(blob);
       if (!current()) return;
-      setState("監視中 (HTTP)", "ok");
+      setState(watchingText("server"), "ok");
       feedAlarm(result, serverTargets);
       showResult(result, elapsedMs);
       inFlight = false;
@@ -508,7 +612,7 @@ async function tick() {
   } catch (e) {
     if (!current()) return;
     inFlight = false;
-    setState(`エラー: ${e.message}`, "error");
+    showError(e);
   }
 }
 
@@ -625,11 +729,14 @@ async function startFileVideo(file) {
   // 準備の間も再生していると、その間のコマを検出しないまま進む (短い動画では最後まで)
   setState("検出の準備中…", "busy");
   try {
-    if (settings.transport !== "browser") await probeServer();
+    if (settings.place === "server") await probeServer();
     if (!current()) return;
     if (useBrowser()) await getDetector();
   } catch (e) {
-    if (current()) fail(`エラー: ${e.message}`);
+    if (current()) {
+      fail("");
+      showError(e); // モデルがないときは、一般向けの文 (置き方は「詳しく」)
+    }
     return;
   }
   if (!current()) return;
@@ -690,7 +797,7 @@ $("upload").addEventListener("change", async (ev) => {
   drawOverlay();
   setState("検出中…", "busy");
   try {
-    if (settings.transport !== "browser") await probeServer();
+    if (settings.place === "server") await probeServer();
     if (!current()) return;
     let r;
     let elapsedMs;
@@ -708,11 +815,10 @@ $("upload").addEventListener("change", async (ev) => {
     }
     if (!current()) return;
     showResult(r, elapsedMs);
-    const n = r.detections.length;
-    setState(imageResultText(n), n ? "ok" : "idle");
+    setState(imageResultText(r.detections), r.detections.length ? "ok" : "idle");
     $("last").textContent = "";
   } catch (e) {
-    if (current()) setState(`エラー: ${e.message}`, "error");
+    if (current()) showError(e);
   }
 });
 
@@ -756,8 +862,10 @@ async function start() {
   }
   if (cancelled()) return;
   // サーバーが戻っていれば、ブラウザ内ではなくサーバーで検出する (LINE / FCM に通知できる)
-  if (settings.transport !== "browser") await probeServer();
+  if (settings.place === "server") await probeServer();
   if (cancelled()) return;
+  diag.result = null;
+  diag.error = null;
   starting = false;
   running = true;
   stage.classList.add("running");
@@ -765,13 +873,14 @@ async function start() {
   requestWakeLock();
   newAlarm();
   if (useBrowser()) {
-    setState("モデルを読み込み中…", "busy"); // 初回は約 12MB + ONNX Runtime の読み込みがある
+    // 初回は、モデルと ONNX Runtime Web の読み込みがある (読み込んだあとは、最初の結果で「見張っています」になる)
+    setState(detectorReady ? watchingText(place()) : PREPARING_TEXT, "busy");
   } else if (settings.transport === "ws") {
-    setState("接続中…", "busy");
+    setState(CONNECTING_TEXT, "busy");
     wsRetry = 0;
     connectWs();
   } else {
-    setState("監視中 (HTTP)", "ok");
+    setState(watchingText("server"), "ok");
   }
   tick();
 }
@@ -799,7 +908,8 @@ async function stop() {
   drawOverlay();
   stage.classList.remove("running");
   toggleBtn.textContent = "監視を開始";
-  setState("停止中");
+  showTargets();
+  setState(idleText(place()));
 }
 
 toggleBtn.addEventListener("click", () => (running || starting ? stop() : start()));
@@ -810,24 +920,39 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
-const showTargets = (info) => {
-  $("metrics").textContent = targetsText(info);
-};
-
-if (settings.transport === "browser") {
-  // ブラウザ内で検出する設定なら、サーバーは要らない
-  fetchModelInfo().then(showTargets)
-    .catch(() => setState("vendor/ にモデルがありません (scripts/prepare_web.py)", "error"));
-} else {
-  probeServer().then(({ health, model }) => {
-    if (health) {
-      showTargets(health);
-      if (health.auth_required && !settings.token) setState("トークンを設定してください", "error");
-    } else if (model) {
-      showTargets(model);
-      setState("サーバーなし: このブラウザの中で検出します", "idle");
-    } else {
-      setState("サーバーに接続できません", "error");
+/**
+ * 止まっているときの状態の欄 (開いたとき・止まっているときに設定を変えたとき)。サーバーとモデルがあるかを
+ * 確かめて、開始したらどこで見張るかと、見つけるものを出す。
+ */
+async function showIdle() {
+  const id = startId;
+  let found;
+  if (settings.place === "phone") {
+    // このスマホで見張る設定なら、サーバーは要らない
+    try {
+      found = { model: await loadModelInfo() };
+    } catch (e) {
+      found = { error: e };
     }
-  });
+  } else {
+    found = await probeServer();
+  }
+  if (id !== startId || running || starting) return; // 待つ間に監視・画像の検出を始めた
+  const { health, model, error } = found;
+  if (health) {
+    showTargets(health);
+    if (health.auth_required && !settings.token) setState(TOKEN_NEEDED_TEXT, "error");
+    else setState(idleText("server"));
+  } else if (model) {
+    showTargets(model);
+    setState(idleText(place()));
+  } else if (settings.place === "server" && serverDown) {
+    diag.error = error.message;
+    if (error instanceof ModelMissingError) diag.note = MODEL_MISSING_NOTE;
+    setState(SERVER_LOST_TEXT, "error");
+  } else {
+    showError(error); // モデルがない (静的ホスティングに vendor/ を置いていない) など
+  }
 }
+
+showIdle();

@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  BrowserDetector, Gate, detectWindows, letterboxInfo, mergeTiles, nms, postprocess, pyRound, rgbaToTensor,
-  suppressContained, tileWindows,
+  BrowserDetector, Gate, ModelMissingError, detectWindows, fetchModelInfo, letterboxInfo, mergeTiles, nms,
+  postprocess, pyRound, rgbaToTensor, suppressContained, tileWindows,
 } from "../../web-camera/detector.js";
 
 const parity = JSON.parse(readFileSync(new URL("./fixtures/parity.json", import.meta.url)));
@@ -165,4 +165,17 @@ test("BrowserDetector: release() は受け付けた推論が終わってから�
   await det.release();
   assert.equal(activeAtRelease, 0);
   assert.deepEqual(await Promise.all(runs), [1, 2]);
+});
+
+test("fetchModelInfo: model.json がない (404)・HTML が返った (静的ホスティング) ときは ModelMissingError", async () => {
+  const reply = (status, body) => async () => new Response(body, { status });
+  const info = { names: ["Home", "Poop"], target_classes: ["Poop"] };
+  assert.deepEqual(await fetchModelInfo("vendor/model.json", reply(200, JSON.stringify(info))), info);
+  await assert.rejects(fetchModelInfo("vendor/model.json", reply(404, "Not Found")), ModelMissingError);
+  await assert.rejects(fetchModelInfo("vendor/model.json", reply(200, "<!doctype html>")), ModelMissingError);
+  // ほかの失敗 (サーバーのエラー・通信できない) は、モデルがないとは決めない
+  const err = await fetchModelInfo("vendor/model.json", reply(500, "")).catch((e) => e);
+  assert.ok(!(err instanceof ModelMissingError));
+  assert.match(err.message, /500/);
+  await assert.rejects(fetchModelInfo("x", async () => { throw new TypeError("Failed to fetch"); }), TypeError);
 });

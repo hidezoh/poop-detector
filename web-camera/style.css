@@ -99,16 +99,35 @@ label.button {
   background: var(--panel);
   border-radius: 12px;
   font-size: 14px;
+  line-height: 1.5;
 }
 
-#metrics, #last { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* 状態の文が 2 行になっても、2 行目を点の右にそろえる */
+#stateRow { display: flex; align-items: flex-start; }
+#state { flex: 1; min-width: 0; }
+
+#result, #last { color: var(--muted); font-variant-numeric: tabular-nums; }
 #last.alert { color: var(--danger); font-weight: 700; }
+#last:empty { display: none; }
+
+#details summary, #advanced summary { color: var(--muted); cursor: pointer; padding: 4px 0; }
+#detailList {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#detailList dt { color: var(--muted); }
+#detailList dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 .dot {
   display: inline-block;
+  flex: none;
   width: 10px;
   height: 10px;
-  margin-right: 8px;
+  margin: calc((1.5em - 10px) / 2) 8px 0 0;
   border-radius: 50%;
   background: var(--muted);
 }
@@ -141,8 +160,14 @@ dialog::backdrop { background: rgb(0 0 0 / 0.6); }
 dialog h2 { margin-top: 0; font-size: 18px; }
 
 label { display: grid; gap: 4px; margin-bottom: 12px; font-size: 14px; color: var(--muted); }
+#testSound { margin-bottom: 12px; }
+.hint { margin: -6px 0 12px; font-size: 13px; color: var(--accent); }
+.hint[hidden] { display: none; }
+#advanced { margin-bottom: 12px; }
+#advanced summary { padding: 10px 0; font-size: 15px; } /* 押しやすい高さ (44px ほど) */
 
 input, select {
+  min-width: 0; /* 長い選択肢でも、設定の画面からはみ出さない */
   min-height: 44px;
   padding: 0 10px;
   border: 1px solid #4a3c33;
