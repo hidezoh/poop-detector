@@ -13,6 +13,8 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
 - `web-camera/` — スマホ用 PWA (ビルドなしの素の HTML / JS)。静的ファイルを変えたら `sw.js` の VERSION を上げる
 - `web-camera/detector.js` — ブラウザ内検出 (ONNX Runtime Web)。後処理とタイル分割は `detector.py` と同じ手順に保ち、
   変えたら `python tests/web/make_parity_fixture.py` で固定データを作り直して `node --test tests/web/detector.test.mjs`
+- `web-camera/settings.js`・`format.js`・`geometry.js` — `app.js` から切り出した、状態を持たない部分 (設定・表示の文字列・
+  画像の大きさと枠の位置の計算)。画面の部品に触らず、`tests/web/` でテストする。開始・停止・検出のループは `app.js` に置く
 - `scripts/prepare_web.py` — `web-camera/vendor/` (ONNX Runtime Web + モデル、Git 管理外) を作る
 - `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / RTSP (IP カメラ。URL のパスワードは `SecretStr`、ログは `mask_url`) / 画像ファイル / 録画 (`--video`。判定は動画の時刻で数える)
 - `detector.py` — YOLOv8 ONNX 推論 (前処理 letterbox、後処理 + numpy NMS)。`TiledDetector` が範囲の切り出しとタイル分割をかぶせる
