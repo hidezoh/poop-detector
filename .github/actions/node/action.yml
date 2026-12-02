@@ -1,0 +1,10 @@
+# このリポジトリの Node の準備。CI (ci.yml) と、あとで作る公開のワークフロー (#41) で共通に使う。
+# 版は、README の「開発」で確かめている Node 22 に合わせる。
+name: Node の準備
+description: Node 22 を用意する
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: "22"

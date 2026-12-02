@@ -52,6 +52,9 @@ poopcam --image x.jpg --once --dry-run  # モデルを置いた状態での動�
 poopcam-server --dry-run                # スマホモードのサーバー (http://localhost:8000)
 ```
 
+CI (`.github/workflows/ci.yml`) が PR ごとに上の 3 つ (ruff・pytest・node) を動かし、スキップしたテストがあると失敗にする。
+Python と Node の準備・版は `.github/actions/` にまとめてある。
+
 ## 規約
 
 - Python 3.11+ (Raspberry Pi OS Bookworm 標準)。型ヒントを付ける。行長 100。
