@@ -382,8 +382,9 @@ Playwright (Chromium のヘッドレス、幅 360px、Apple M3) で、カメラ�
 
 | 確かめたこと | 結果 |
 |---|---|
-| 公開版の代わり (静的に配る。COOP / COEP あり) で、監視を止めずに `model.json` を第 2 版にした | 次に確かめたとき (1 時間後の最初の検出の間隔) に、`model.json` (no-store) と `vendor/models/poop-overhead-v2.onnx` を 1 回ずつ取得し、約 3 秒で「使っている AI: 高い所に置いたカメラ向け (第 2 版)」に変わった。監視のボタンは「監視を停止」のまま、状態の欄はエラーにならず、切り替えたあとも結果の行が更新された (第 1 版では見つからなかった楕円を、第 2 版 (同梱の poop.onnx) は「💩 フンを 2 つ見つけています」と見つけたので、新しいモデルで検出していることも分かった)。「詳しく」は「poop-overhead v2 (SHA-256 efb45de82535)」と「… に切り替えました」 |
+| 公開版の代わり (`build-site.sh` で作った公開用のフォルダを `wrangler dev` で配る。COOP / COEP あり。Python の静的サーバーでも同じ) で、監視を止めずに `model.json` を第 2 版にした | 次に確かめたとき (1 時間後の最初の検出の間隔) に、`model.json` (no-store) と `vendor/models/poop-overhead-v2.onnx` を 1 回ずつ取得し、約 3 秒で「使っている AI: 高い所に置いたカメラ向け (第 2 版)」に変わった。監視のボタンは「監視を停止」のまま、状態の欄はエラーにならず、切り替えたあとも結果の行が更新された (第 1 版では見つからなかった楕円を、第 2 版 (同梱の poop.onnx) は「💩 フンを 2 つ見つけています」と見つけたので、新しいモデルで検出していることも分かった)。「詳しく」は「poop-overhead v2 (SHA-256 efb45de82535)」と「… に切り替えました」 |
 | Service Worker のキャッシュ | 切り替える前は `vendor/models/poop-overhead-v1.onnx` だけ、切り替えたあとは `poop-overhead-v2.onnx` だけ |
+| 新しい版のファイルが、まだ配られていないときに確かめた (`wrangler dev` は、置いたファイルを読み込み直すまで 404 を返す) | 第 1 版のまま検出を続けた (次に確かめるときに、もう一度試す) |
 | 読み込めない版 (第 3 版。ファイルがない) にした | 第 2 版のまま検出を続け、「詳しく」に「新しい版を読み込めませんでした。今の版で続けます (… 404)」 |
 | `poopcam-server` (`MODEL_PATH` に同梱の `poop.onnx`、`SERVER_API_TOKEN` あり) | `vendor/model.json` は `source: local`・`url: ../api/model/local-efb45de825359ff6.onnx`。そのモデルは、トークンなし・違うトークンで 401、トークンありで `MODEL_PATH` と同じ SHA-256。`/vendor/models/poop-overhead-v1.onnx` (`prepare_web.py` が置いたもの)・`/VENDOR/models/…`・`/vendor/ort/../models/…`・`/vendor/model.onnx` は 404、`/vendor/ort/…wasm` は 200 |
 | 同じサーバーを PWA の「このスマホ」で (トークンなし / あり) | トークンなし: 「設定の「アクセストークン」を入れてください」、「使っている AI」は「手元で用意した AI を使っています」。トークンあり: 見張れて、ブラウザが受け取ったモデルの SHA-256 はサーバーの `model.json` と同じ |
