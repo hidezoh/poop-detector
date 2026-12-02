@@ -17,6 +17,8 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
   画像の大きさと枠の位置の計算)。画面の部品に触らず、`tests/web/` でテストする。開始・停止・検出のループは `app.js` に置く
 - `web-camera/alarm.js` — 検出したときの音を、見えている間鳴らし続ける・止める判定 (画面の部品に触らない。時計を差し替えてテストする)
 - `scripts/prepare_web.py` — `web-camera/vendor/` (ONNX Runtime Web + モデル、Git 管理外) を作る
+- `models/latest.json` — 配る「最新のモデル」を決める一覧ファイル (PR で更新する)。読む処理は `model_manifest.py`、
+  書式は `docs/publish-model.md`
 - `camera.py` — `Camera` プロトコル。OpenCV (USB) / picamera2 / RTSP (IP カメラ。URL のパスワードは `SecretStr`、ログは `mask_url`) / 画像ファイル / 録画 (`--video`。判定は動画の時刻で数える)
 - `detector.py` — YOLOv8 ONNX 推論 (前処理 letterbox、後処理 + numpy NMS)。`TiledDetector` が範囲の切り出しとタイル分割をかぶせる
 - `notify/` — `Notifier` プロトコル。`line.py` (Messaging API)、`fcm.py` (HTTP v1)

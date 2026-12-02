@@ -1,8 +1,10 @@
 """training/strip_onnx_metadata.py のテスト。
 
 小さな ONNX を作って確かめる (ultralytics は使わない)。
+同梱の poop.onnx に、パスがないことも確かめる。
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -211,3 +213,34 @@ def test_the_final_check_is_stricter_than_scrub(tmp_path, value):
 def test_scrub_ignores_case_of_the_home_folder():
     assert scrub("trained on /users/alice/dev/data.yaml") == "trained on data.yaml"
     assert scrub(r"c:\users\alice\x.yaml") == "x.yaml"
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640])
+def test_in_place_keeps_the_file_permissions(tmp_path, mode):
+    # 一時ファイル (mkstemp) は 0600 で作られる。そのまま置き換えると、他のユーザーやサーバーが
+    # 読めなくなるので、元のファイルの権限を引き継ぐ (#25 で poop.onnx を書き換えたときに気づいた)
+    path = save(tmp_path, {"description": DESCRIPTION})
+    path.chmod(mode)
+    assert main([str(path), "--in-place"]) == 0
+    assert path.stat().st_mode & 0o777 == mode
+
+
+def test_a_new_output_follows_the_umask(tmp_path):
+    src = save(tmp_path, {"description": DESCRIPTION})
+    out = tmp_path / "clean.onnx"
+    umask = os.umask(0o022)
+    try:
+        assert main([str(src), "-o", str(out)]) == 0
+    finally:
+        os.umask(umask)
+    assert out.stat().st_mode & 0o777 == 0o644
+
+
+def test_the_bundled_model_has_no_local_paths():
+    # 同梱の poop.onnx (公開リポジトリに入っている) に、学習した環境のパスが戻らないようにする (#25)
+    path = Path(__file__).resolve().parents[1] / "src" / "poopcam" / "models" / "poop.onnx"
+    model = onnx.load(str(path))
+    assert leftovers(model) == []
+    props = {p.key: p.value for p in model.metadata_props}
+    assert props["description"] == "Ultralytics best model trained on data.resolved.yaml"
+    assert props["names"] == "{0: 'Home', 1: 'Poop'}"      # detector.py が読むクラス名は残す
