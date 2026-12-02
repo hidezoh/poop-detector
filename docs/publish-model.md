@@ -13,7 +13,7 @@
 
 家の中の映像から作ったデータは、公開リポジトリにも Release にも入れません。モデルだけを公開します。
 
-**モデルの名前・タイトル・モデルカードの説明に、カメラのメーカー名・商品名を入れません。** 用途 (天井から見下ろすカメラ向け、など) で名付けます (例: `poop-overhead`)。
+**モデルの名前・タイトル・モデルカードの説明に、カメラのメーカー名・商品名を入れません。** 用途 (高い所に置いたカメラ向け、など) で名付けます (例: `poop-overhead`)。
 
 ## ライセンスの確認
 
@@ -67,7 +67,7 @@ shasum -a 256 dist/poop-overhead.onnx
 
 ```bash
 gh release create poop-overhead-v1 dist/poop-overhead.onnx \
-    --title "poop-overhead v1 (天井から見下ろす 4K カメラ向け)" --notes-file dist/poop-overhead.md
+    --title "poop-overhead v1 (高い所に置いた 4K のカメラ向け)" --notes-file dist/poop-overhead.md
 ```
 
 **これが、実際の公開です。** 実行する前に、`dist/poop-overhead.onnx` と `dist/poop-overhead.md` の中身を、もう一度確かめてください。
@@ -85,7 +85,7 @@ shasum -a 256 src/poopcam/models/poop-overhead.onnx    # モデルカードの�
 ```markdown
 # poop-overhead v1
 
-天井から見下ろす 4K の魚眼カメラ (見守りカメラ) の映像で、犬のフンを検出するモデルです。YOLOv8n を、
+高い所に置いた 4K の魚眼カメラ (見守りカメラ) の映像で、犬のフンを検出するモデルです。YOLOv8n を、
 [Dog Poop](https://universe.roboflow.com/cj-capstone/dog-poop-13vwg) と、作者が撮影した映像から作ったタイルで追加学習しました。
 
 - クラス: `Home` (0)、`Poop` (1)。通知の対象は `Poop` だけにしてください (大文字・小文字を区別)

@@ -24,8 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "web-camera" / "vendor"
-# 公開版の既定のモデル: 天井の 4K カメラ向けに追加学習したもの。一般の写真でも、同梱の poop.onnx と
-# 同じくらい見つける (docs/decisions.md)。天井の 4K の映像は、タイルに分けて検出する
+# 公開版の既定のモデル: 高い所に置いた 4K のカメラ向けに追加学習したもの。一般の写真でも、
+# 同梱の poop.onnx と同じくらい見つける (docs/decisions.md)。高い所に置いた 4K のカメラの映像は、
+# タイルに分けて検出する
 RELEASE_MODEL_URL = (
     "https://github.com/hidezoh/poopcam/releases/download/poop-overhead-v1/poop-overhead.onnx"
 )
