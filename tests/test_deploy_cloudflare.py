@@ -48,34 +48,62 @@ def test_wrangler_config():
     assert "main" not in cfg  # 静的アセットだけ (Worker のスクリプトを持たない)
 
 
-def fake_vendor(root: Path) -> Path:
+MODEL_URL = "models/poop-test-v3.onnx"
+
+
+def fake_vendor(root: Path, **model_json) -> Path:
     vendor = root / "vendor"
     (vendor / "ort").mkdir(parents=True)
+    (vendor / "models").mkdir()
     (vendor / "ort" / "ort-wasm-simd-threaded.wasm").write_bytes(b"\0asm")
-    (vendor / "model.json").write_text("{}", encoding="utf-8")
-    (vendor / "model.onnx").write_bytes(b"model")
-    (vendor / "model.onnx.new").write_bytes(b"half")  # 取得の途中のファイルは入れない
+    info = {"source": "release", "name": "poop-test", "version": 3, "url": MODEL_URL}
+    info.update(model_json)
+    (vendor / "model.json").write_text(json.dumps(info), encoding="utf-8")
+    (vendor / MODEL_URL).write_bytes(b"model")
+    # 前の版・取得の途中のファイル・以前の置き場所は入れない (model.json が指すものだけ)
+    (vendor / "models" / "poop-test-v2.onnx").write_bytes(b"old")
+    (vendor / "models" / "poop-test-v4.onnx.new").write_bytes(b"half")
+    (vendor / "model.onnx").write_bytes(b"legacy")
     return vendor
+
+
+def build(tmp_path, vendor):
+    return subprocess.run(["bash", str(BUILD), str(tmp_path / "work"), str(vendor)],
+                          capture_output=True, text=True, check=False)
 
 
 def test_build_site(tmp_path):
     vendor = fake_vendor(tmp_path)
     work = tmp_path / "work"
-    r = subprocess.run(["bash", str(BUILD), str(work), str(vendor)],
-                       capture_output=True, text=True, check=False)
+    r = build(tmp_path, vendor)
     assert r.returncode == 0, r.stderr
     site = work / "site"
     # web-camera/ は HEAD のコミットから取り出す
     tracked = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", "HEAD",
                               "web-camera"], capture_output=True, text=True, check=True)
     expected = {p.removeprefix("web-camera/") for p in tracked.stdout.split()}
-    expected |= {"_headers", "vendor/model.json", "vendor/model.onnx",
+    expected |= {"_headers", "vendor/model.json", f"vendor/{MODEL_URL}",
                  "vendor/ort/ort-wasm-simd-threaded.wasm"}
     actual = {str(p.relative_to(site)) for p in site.rglob("*") if p.is_file()}
     assert actual == expected
     assert (site / "_headers").read_bytes() == (DEPLOY / "_headers").read_bytes()
     assert (work / "wrangler.jsonc").read_bytes() == (DEPLOY / "wrangler.jsonc").read_bytes()
     assert sorted(p.name for p in work.iterdir()) == ["site", "wrangler.jsonc"]
+
+
+@pytest.mark.parametrize(("model_json", "message"), [
+    # 手元のモデル (prepare_web.py --model) は、家の映像から作ったものがあるので公開しない
+    ({"source": "local", "name": None, "version": None,
+      "url": "models/local-0123456789abcdef.onnx"}, "一覧ファイルの版ではありません"),
+    ({"url": None}, "url が"),  # 以前の prepare_web.py で作った vendor/
+    ({"url": "../../secret.onnx"}, "url が"),
+    ({"url": "models/poop-test-v9.onnx"}, "vendor/models/poop-test-v9.onnx がありません"),
+])
+def test_build_site_refuses_bad_model(tmp_path, model_json, message):
+    r = build(tmp_path, fake_vendor(tmp_path, **model_json))
+    assert r.returncode == 1
+    assert message in r.stderr
+    assert not (tmp_path / "work").exists()
 
 
 def test_build_site_refuses_non_empty_dir(tmp_path):

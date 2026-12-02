@@ -6,8 +6,9 @@ docs/deploy-cloudflare.md の「確かめること」を自動にしたもの。
     PWA_URL=<公開版の URL> python scripts/check_pwa.py      # 公開したあと: 公開版
 
 確かめること:
-- vendor/model.json の名前・版・SHA-256 が、一覧ファイル (models/latest.json) と同じ
-- vendor/model.onnx の SHA-256 が、一覧ファイルと同じ
+- vendor/model.json の名前・版・SHA-256 が、一覧ファイル (models/latest.json) と同じで、url が
+  その版のモデル (models/<名前>-v<版>.onnx。版ごとに URL を変える。#40) を指す
+- そのモデル (vendor/models/<名前>-v<版>.onnx) の SHA-256 が、一覧ファイルと同じ
 - sw.js が、手元の web-camera/sw.js と同じ (静的ファイルが、この版に替わっている)
 - ONNX Runtime Web の wasm がある。公開版では Content-Type が application/wasm
 - 公開版では、deploy/cloudflare/_headers のヘッダー (COOP / COEP など) が付き、api/health が 404
@@ -41,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from poopcam.model_manifest import ManifestError, load_manifest  # noqa: E402
+from poopcam.model_manifest import ManifestError, browser_file_name, load_manifest  # noqa: E402
 
 MANIFEST = ROOT / "models" / "latest.json"
 SW = ROOT / "web-camera" / "sw.js"
@@ -126,6 +127,7 @@ class Expected:
     name: str
     version: int
     sha256: str
+    model_url: str  # vendor/model.json の url (vendor/ からの相対。models/<名前>-v<版>.onnx)
     sw_sha256: str
     headers_file: bytes
     headers: Mapping[str, str]  # 公開版のすべてのパスに付いているべきヘッダー
@@ -138,6 +140,7 @@ def expected(manifest_path: Path | None = None, sw_path: Path | None = None,
     headers_file = (headers_path or HEADERS_FILE).read_bytes()
     return Expected(
         name=m.name, version=m.version, sha256=m.sha256,
+        model_url="models/" + browser_file_name(m.name, m.version, m.sha256),
         sw_sha256=hashlib.sha256((sw_path or SW).read_bytes()).hexdigest(),
         headers_file=headers_file,
         headers=parse_headers_file(headers_file.decode("utf-8")),
@@ -168,21 +171,23 @@ def check_site(site: Site, exp: Expected) -> tuple[list[str], list[str]]:
         else:
             diffs = [f"{key} {info.get(key)!r} (一覧ファイルは {want!r})"
                      for key, want in (("name", exp.name), ("version", exp.version),
-                                       ("sha256", exp.sha256), ("source", "release"))
+                                       ("sha256", exp.sha256), ("source", "release"),
+                                       ("url", exp.model_url))
                      if info.get(key) != want]
             if diffs:
                 problems.append("/vendor/model.json が一覧ファイルと違います: " + "、".join(diffs))
             else:
                 ok.append(f"/vendor/model.json は {exp.name} v{exp.version}")
 
-    r = _get_ok(site, "vendor/model.onnx", problems)
+    model_path = f"vendor/{exp.model_url}"
+    r = _get_ok(site, model_path, problems)
     if r is not None:
         digest = hashlib.sha256(r.body).hexdigest()
         if digest != exp.sha256:
-            problems.append(f"/vendor/model.onnx の SHA-256 が {digest} です "
+            problems.append(f"/{model_path} の SHA-256 が {digest} です "
                             f"(一覧ファイルは {exp.sha256})")
         else:
-            ok.append(f"/vendor/model.onnx の SHA-256 は一覧ファイルと同じ ({digest[:12]}…)")
+            ok.append(f"/{model_path} の SHA-256 は一覧ファイルと同じ ({digest[:12]}…)")
 
     r = _get_ok(site, "sw.js", problems)
     if r is not None:

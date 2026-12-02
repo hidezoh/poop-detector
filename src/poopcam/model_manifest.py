@@ -1,4 +1,5 @@
 """「最新のモデル」を決める一覧ファイル (models/latest.json) を読み、モデルを取得する。
+ブラウザに配るモデルのファイル名 (browser_file_name) も、ここで決める。
 
 どの版を配るかは、リポジトリの一覧ファイルを PR で更新して決める (Releases に新しい版を出した
 だけでは配らない。docs/decisions.md)。書式は docs/publish-model.md の「一覧ファイル」。
@@ -143,6 +144,23 @@ def check_model_url(url: str, url_prefix: str = RELEASES_URL_PREFIX) -> None:
         raise ManifestError(f"url に使えない文字か、.. があります: {url}")
     if not segments[-1].endswith(".onnx"):
         raise ManifestError(f"url が .onnx のファイルを指していません: {url}")
+
+
+def browser_file_name(name: str | None, version: int | None, sha256: str) -> str:
+    """ブラウザに配るモデルのファイル名 (vendor/models/ の下。vendor/model.json の url が指す)。
+
+    版ごとに名前を変え、model.json とモデルの組み合わせがずれないようにする (#40)。
+    一覧ファイルの版は <name>-v<version>.onnx、名前のない手元のモデルは
+    local-<SHA-256 の先頭 16 桁>.onnx (ファイル名・パスは出さない)。
+    scripts/prepare_web.py (公開版) と poopcam-server (サーバーが配る PWA) が同じ名前を使う。
+    """
+    if name is not None and version is not None:
+        if not _NAME.fullmatch(name) or not _is_int(version) or version < 1:
+            raise ValueError(f"モデルの名前か版が正しくありません: {name!r} v{version!r}")
+        return f"{name}-v{version}.onnx"
+    if not _SHA256.fullmatch(sha256):
+        raise ValueError("sha256 は 64 桁の 16 進 (小文字) にしてください")
+    return f"local-{sha256[:16]}.onnx"
 
 
 def file_sha256(path: Path) -> str:
