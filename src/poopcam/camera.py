@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 import cv2
@@ -89,6 +90,20 @@ def mask_url(url: str) -> str:
     return f"{scheme}://{host}"
 
 
+@dataclass(frozen=True)
+class FrameSnapshot:
+    """RtspCamera.peek() が返す、最新のコマ。
+
+    frame は読み取り専用 (カメラが持つ配列をそのまま見せるので、書き換えられないようにしてある)。
+    seq はそのカメラに届いたコマの通し番号 (1 から)。
+    captured_at は届いた時刻 (カメラの clock の値)。
+    """
+
+    frame: np.ndarray
+    seq: int
+    captured_at: float
+
+
 class RtspCamera:
     """RTSP (Tapo などの IP カメラ) の映像を別スレッドで読み続け、read() で新しい 1 コマを返す。
 
@@ -100,6 +115,8 @@ class RtspCamera:
     「続けて検出した」と数え、誤った通知を出すのを防ぐため。新しいコマが届くまで、
     最初の 1 コマは first_frame_wait_sec (接続に時間がかかる)、その後は frame_wait_sec まで待ち、
     来なければ None を返す。
+
+    peek() は、最新のコマを**消費せずに**見る (サーバーが PWA に配るとき。何人に配っても同じコマ)。
     """
 
     def __init__(self, url: str, *, stale_after_sec: float = 15.0,
@@ -159,18 +176,24 @@ class RtspCamera:
                 cap.release()
 
     def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                ok = self.step()
-            except Exception as e:
-                # 想定外の例外でスレッドが止まると、映像が二度と来なくなる。
-                # 例外のメッセージには URL (パスワード) が入りうるので、型の名前だけをログに出す
-                logger.error("RTSP の読み取りで想定外のエラー (%s): つなぎ直します",
-                             type(e).__name__)
-                self._drop_capture()
-                ok = False
-            if not ok:
-                self._stop.wait(self._reconnect_delay)
+        try:
+            while not self._stop.is_set():
+                try:
+                    ok = self.step()
+                except Exception as e:
+                    # 想定外の例外でスレッドが止まると、映像が二度と来なくなる。
+                    # 例外のメッセージには URL (パスワード) が入りうるので、型の名前だけをログに出す
+                    logger.error("RTSP の読み取りで想定外のエラー (%s): つなぎ直します",
+                                 type(e).__name__)
+                    self._drop_capture()
+                    ok = False
+                if not ok:
+                    self._stop.wait(self._reconnect_delay)
+        finally:
+            # 接続は、読んでいるこのスレッドが閉じる。close() の待ち時間より cap.read() が長く
+            # かかっても、読み終わったところで閉じる (サーバーは閉じて開き直すので、残すと
+            # カメラへの接続が増えていく。Tapo は同時につなげる数に上限がある)
+            self._drop_capture()
 
     def read(self) -> np.ndarray | None:
         """まだ返していない、最新の 1 コマ。
@@ -193,17 +216,30 @@ class RtspCamera:
             self._delivered = self._received
             return self._frame.copy()
 
-    def close(self) -> None:
+    def peek(self) -> FrameSnapshot | None:
+        """最新のコマを、消費せずに見る。まだ 1 コマも届いていなければ None。
+
+        待たない。read() が返したかに関わらず、新しいコマが届くまでは、何度呼んでも同じコマ
+        (同じ seq) を返す。古すぎるかは、captured_at を見て呼び出し側が決める。
+        コピーしない (4K だと 1 コマ 25MB) 代わりに、読み取り専用にして渡す。
+        """
+        with self._cond:
+            if self._frame is None:
+                return None
+            view = self._frame.view()
+            view.flags.writeable = False
+            return FrameSnapshot(view, self._received, self._frame_at)
+
+    def close(self, timeout: float = 5.0) -> None:
         self._stop.set()
         with self._cond:
             self._cond.notify_all()  # 待っている read() を起こす
         if self._thread is not None:
-            self._thread.join(timeout=5.0)
-            if self._thread.is_alive():  # read() で待っている最中は、解放せずに終わらせる
-                return
-        if self._cap is not None:
-            self._cap.release()
-            self._cap = None
+            # 接続はスレッドが終わるときに閉じる (_loop)。cap.read() で止まっていれば、
+            # 待ちきれずに戻るが、読み終わったところでスレッドが閉じる
+            self._thread.join(timeout=timeout)
+            return
+        self._drop_capture()
 
 
 class PiCamera2Camera:
@@ -289,6 +325,45 @@ class VideoFileCamera:
         return self._now
 
     def close(self) -> None:
+        self._cap.release()
+
+
+class LoopingVideoCapture:
+    """録画を、RTSP のカメラの代わりに流す (cv2.VideoCapture と同じ isOpened / read / release)。
+
+    poopcam-server --video 用 (本物のカメラなしで、映像を配る API を確かめる)。RtspCamera の
+    capture_factory に渡す。動画の fps に合わせて 1 コマずつ返し (待たずに読むと、本物のカメラより
+    速く進む)、終わったら最初に戻る。
+    """
+
+    def __init__(self, path: str, *, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self._path = path
+        self._clock = clock
+        self._sleep = sleep
+        self._cap = cv2.VideoCapture(path)
+        fps = self._cap.get(cv2.CAP_PROP_FPS) if self._cap.isOpened() else 0
+        # fps の記録がない・おかしい動画は、10 fps として流す
+        self._period = 1 / fps if 0 < fps <= 240 else 0.1
+        self._next: float | None = None
+
+    def isOpened(self) -> bool:  # noqa: N802 (cv2 の名前に合わせる)
+        return self._cap.isOpened()
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        now = self._clock()
+        if self._next is not None and now < self._next:
+            self._sleep(self._next - now)
+            now = self._next
+        self._next = now + self._period
+        ok, frame = self._cap.read()
+        if not ok or frame is None:  # 終わったら、開き直して最初から
+            self._cap.release()
+            self._cap = cv2.VideoCapture(self._path)
+            ok, frame = self._cap.read()
+        return ok, frame
+
+    def release(self) -> None:
         self._cap.release()
 
 
