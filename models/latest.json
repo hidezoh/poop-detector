@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "name": "poop-overhead",
+  "version": 1,
+  "label": "高い所に置いたカメラ向け",
+  "url": "https://github.com/hidezoh/poopcam/releases/download/poop-overhead-v1/poop-overhead.onnx",
+  "sha256": "1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5",
+  "size": 12774171,
+  "names": ["Home", "Poop"],
+  "target_classes": ["Poop"],
+  "recommended": { "tiles": "4x2" }
+}

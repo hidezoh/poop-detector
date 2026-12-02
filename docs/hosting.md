@@ -8,7 +8,7 @@
 - **RTSP の IP カメラ (高い所に置いた Tapo など) は、家の中で検出します (ラズパイ・Mac)。** RTSP は家のネットワークの中でしか
   読めず、クラウドからは届きません。カメラをインターネットに出すのは危ないので、しません。
   ただし、家のサーバーがその映像をブラウザに配るとき (`/api/frame`) は、Cloudflare Tunnel を通して開くと、
-  コマが家の外 (Cloudflare) を往復します ([decisions.md](decisions.md) の 23)。
+  コマが家の外 (Cloudflare) を往復します ([decisions.md](decisions.md) の 25)。
 - **古いスマホをカメラにして、家にサーバーを置かない**なら、クラウドに置けます。重さは小さい (下の計測) ので、
   小さな VM で足ります。
   - 安定して安いのは、**AWS Lightsail の $7 (1GB)** か **Fly.io の shared-cpu-1x (512MB)**。月 $5〜7 前後です。
@@ -74,8 +74,8 @@ Mac (Apple M3、8 コア) で、`poopcam-server --dry-run` に同じ画像を続
 
 ## クラウドに置くときに要るもの
 
-1. **Docker のイメージ**: 検出サーバー (Python + ONNX Runtime + OpenCV) に、Releases の poop-overhead v1 を取得して
-   ハッシュを確かめる手順を入れます (`scripts/prepare_web.py` と同じ値)。
+1. **Docker のイメージ**: 検出サーバー (Python + ONNX Runtime + OpenCV) に、一覧ファイル `models/latest.json` の版
+   (今は poop-overhead v1) を Releases から取得してハッシュを確かめる手順を入れます (`scripts/prepare_web.py` と同じ一覧ファイル)。
 2. **HTTPS**: Cloudflare Tunnel を VM から張れば、公開の IP アドレスを開けずに済みます (今の家の Mac と同じ形)。
 3. **秘密情報**: `SERVER_API_TOKEN` と LINE / FCM の鍵は、各サービスの秘密情報の仕組みで渡します (イメージに入れない)。
 4. **LINE に画像を付ける場合**: 画像の置き場所が要ります (S3、または S3 互換の Cloudflare R2。`storage.py` の S3)。

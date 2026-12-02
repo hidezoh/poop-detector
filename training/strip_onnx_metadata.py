@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import stat
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -126,12 +127,29 @@ def leftovers(model: onnx.ModelProto) -> list[str]:
     return sorted(found)
 
 
+def _file_mode(path: Path) -> int:
+    """書き出すファイルの権限。
+
+    置き換えるときは元のファイルと同じにし、新しく作るときは umask に従う。
+    """
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        umask = os.umask(0)  # 今の umask は、設定し直さないと読めない
+        os.umask(umask)
+        return 0o666 & ~umask
+
+
 def write_atomic(path: Path, data: bytes) -> None:
-    """途中で失敗しても、元のファイルが壊れないように、一時ファイルに書いてから置き換える。"""
+    """途中で失敗しても、元のファイルが壊れないように、一時ファイルに書いてから置き換える。
+
+    一時ファイルは 0600 で作られるので、置き換える前に、ふつうに書いたときと同じ権限にする。
+    """
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+        os.chmod(tmp, _file_mode(path))
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)

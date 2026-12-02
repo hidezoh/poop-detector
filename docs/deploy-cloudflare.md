@@ -21,9 +21,10 @@
 
 ```bash
 # 1. モデルと ONNX Runtime Web を用意する (web-camera/vendor/ ができる。Git 管理外)
-#    モデルは、Releases の poop-overhead v1 (高い所に置いた 4K のカメラ向けに追加学習したもの) を、ハッシュを確かめて取得する
+#    モデルは、一覧ファイル models/latest.json の版 (今は poop-overhead v1。高い所に置いた 4K のカメラ向けに
+#    追加学習したもの) を、Releases からハッシュを確かめて取得する
 python scripts/prepare_web.py
-shasum -a 256 web-camera/vendor/model.onnx   # 1dff294f35c97038045c41cd033d449bac20258c53ffbabbf7d9c5a1b80f18a5
+shasum -a 256 web-camera/vendor/model.onnx   # models/latest.json の sha256 と同じ
 
 # 2. 公開用のフォルダを作る。Git のコミットから取り出すので、作業ツリーの余計なファイルが入らない
 WORK=$(mktemp -d)
@@ -75,8 +76,8 @@ URL=<表示された URL>
 curl -sI "$URL/" | grep -i cross-origin          # COOP / COEP が付いている
 curl -sI "$URL/vendor/ort/ort-wasm-simd-threaded.wasm" | grep -i content-type   # application/wasm
 curl -s -o /dev/null -w "%{http_code}\n" "$URL/api/health"   # 404 (サーバーなしの判定に使う)
-curl -s "$URL/vendor/model.json"                  # {"names":["Home","Poop"],"target_classes":["Poop"]}
-curl -s "$URL/vendor/model.onnx" | shasum -a 256  # 公開したモデル (poop-overhead v1) のハッシュと同じ
+curl -s "$URL/vendor/model.json"                  # name・version・sha256 が models/latest.json と同じ
+curl -s "$URL/vendor/model.onnx" | shasum -a 256  # models/latest.json の sha256 と同じ
 ```
 
 ブラウザで開き、「サーバーなし: このブラウザの中で検出します」と出ること、「画像・動画を選んで検出」でフンの写真に枠が付くことを確かめます。
