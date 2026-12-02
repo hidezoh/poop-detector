@@ -65,6 +65,9 @@ poopcam-server --dry-run                # スマホモードのサーバー (htt
 - PR を出したら、Codex のレビュー (PR を開くと自動。push 後は `@codex review` とコメントして頼む) を見張る。指摘は、
   再現 → 修正 → 指摘ごとに返信 → `@codex review`。未対応の指摘があるうちは「マージできる」と言わない
   (GitHub の MERGEABLE は、衝突がないことしか表さない)。
+- 複数のファイルにまたがるリファクタリングは、先に計画 (どのファイルを、どの順で変えるか、各段階で何を確かめるか、
+  戻し方) を出して、承認を得てから着手する。Claude Code では `/refactor-plan` で作る (出典は `NOTICE.md`)。
+  既存のテスト (`pytest`・`node --test tests/web/*.test.mjs`) が通ることを、各段階で確かめる。
 - 次にやることは GitHub の Issue に、決めたことの理由と計測の記録は `docs/decisions.md` に書く。ここには書かない。
 
 ## 参照
