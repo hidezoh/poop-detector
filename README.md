@@ -316,6 +316,9 @@ ruff check .
 node --test tests/web/*.test.mjs          # ブラウザ内検出の後処理・タイル分割、検出したときの音 (Node 22 で確認)
 ```
 
+PR ごとと `main` への push で、GitHub Actions (`.github/workflows/ci.yml`) が同じ 3 つを動かします (Python 3.11・Node 22)。
+CI では、スキップしたテストがあると失敗にします。
+
 ## ディレクトリ構成
 
 ```
