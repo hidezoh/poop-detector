@@ -10,6 +10,7 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
 - `src/poopcam/pipeline.py` — 検出 → NotificationGate (連続検出・クールダウン、カメラごと) → 保存 → 通知
 - `main.py` — ラズパイモードのメインループ (カメラから一定間隔で pipeline に渡す)
 - `server.py` — スマホモードの FastAPI (`/api/detect`、`/ws/detect`、PWA の配信)。推論は `asyncio.to_thread`。
+  PWA のブラウザ内検出には、サーバーが今使っているモデルを配る (`vendor/` のモデルは配らない。手元のモデルはトークンが要る)。
   背景のタスクは `create_app` の lifespan (`background`) に足す
 - `relay.py` — `RTSP_URL` のカメラを、見ている人がいる間だけ読み、最新のコマを JPEG で配る (`/api/frame`)
 - `web-camera/` — スマホ用 PWA (ビルドなしの素の HTML / JS)。静的ファイルを変えたら `sw.js` の VERSION を上げる

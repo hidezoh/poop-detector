@@ -86,11 +86,15 @@ Release に置いたファイルを、配る前に試します。手元の一覧
 ```bash
 cp models/latest.json dist/next.json    # name・version・label・url・sha256・size・names などを新しい版に書き換える
 python scripts/prepare_web.py --manifest dist/next.json   # Release から取得し、SHA-256・大きさ・クラス名を確かめる
-poopcam-server --dry-run    # PWA の「見張る場所」を「このスマホ」にして、フンの写真・録画に枠が付くこと
+WORK=$(mktemp -d) && deploy/cloudflare/build-site.sh "$WORK"   # 公開用のフォルダ (今のコミットの web-camera/ + vendor/)
+(cd "$WORK" && npx wrangler@4.162.0 dev)   # 公開版と同じ配り方。PWA で、フンの写真・録画に枠が付くこと
 ```
 
-サーバーで検出するときは、同じファイルを `MODEL_PATH` に置き、`MODEL_UPDATE=off` にして確かめます
-(README の「1. モデルを用意する」。`auto` のままだと、今の一覧ファイルの版に切り替わります)。
+`poopcam-server` は、`web-camera/vendor/` のモデルではなく、サーバーが使っているモデルを PWA に配ります。
+サーバーで試すときは、同じファイルを `MODEL_PATH` に置き、`MODEL_UPDATE=off` にして確かめます
+(README の「1. モデルを用意する」。`auto` のままだと、今の一覧ファイルの版に切り替わります)。一覧ファイルにまだない版は
+「手元のモデル」として扱うので、PWA の「このスマホ」で試すときは、`SERVER_API_TOKEN` を設定し、PWA の設定に
+アクセストークンを入れます。
 
 ### 7. 一覧ファイルを PR で更新する (配り始める)
 
@@ -107,9 +111,9 @@ poopcam-server --dry-run    # PWA の「見張る場所」を「このスマホ�
 
 ## 一覧ファイル (`models/latest.json`)
 
-「最新のモデル」を決めるファイルです。`scripts/prepare_web.py` (公開版の PWA の `vendor/`) と、サーバー版のモデルの更新
-(`poopcam.model_update`。README の「モデルの自動更新」) が読みます。ブラウザ版のモデルの切り替え・公開版の自動公開も、
-このファイルを読む予定です (読む処理は `poopcam.model_manifest`)。
+「最新のモデル」を決めるファイルです。`scripts/prepare_web.py` (公開版の PWA の `vendor/`)・サーバー版のモデルの更新
+(`poopcam.model_update`。README の「モデルの自動更新」)・公開版の自動公開 (`scripts/check_pwa.py`) が読みます
+(読む処理は `poopcam.model_manifest`)。ブラウザ版は、これから作った `vendor/model.json` を読んで、新しい版に切り替えます。
 
 ```json
 {
@@ -144,6 +148,9 @@ poopcam-server --dry-run    # PWA の「見張る場所」を「このスマホ�
 ### `vendor/model.json` (ブラウザ内検出が読む)
 
 `scripts/prepare_web.py` が、一覧ファイルから書き出します。ブラウザは ONNX のメタデータを読めず、版も見分けられないためです。
+ブラウザは、監視を始めるときと 1 時間ごとにこのファイルを取り直し、版 (`sha256`・`url`・`target_classes`) が変わっていたら、
+新しいモデルに切り替えます (#40)。`poopcam-server` が配る PWA では、サーバーが今使っているモデルから、サーバーが同じ形で
+作ります (`recommended` はありません。手元のモデルの `url` は `../api/model/local-<SHA-256 の先頭 16 桁>.onnx` で、トークンが要ります)。
 
 | 項目 | 一覧ファイルの版 | `--model` で手元のモデルを使ったとき |
 |---|---|---|
@@ -152,6 +159,13 @@ poopcam-server --dry-run    # PWA の「見張る場所」を「このスマホ�
 | `name`・`version`・`label` | 一覧ファイルの値 | `null` (画面では「手元で用意した AI」のように出す。ファイル名・パスは書かない) |
 | `sha256` | 一覧ファイルの値 | 置いたファイルから計算した値 |
 | `recommended` | 一覧ファイルの値 (なければ `{}`) | `null` |
+| `url` | モデルの場所 (`model.json` の場所からの相対)。`models/<name>-v<version>.onnx` | `models/local-<SHA-256 の先頭 16 桁>.onnx` |
+
+- モデルの URL は版ごとに変えます。`model.json` は新しいのにモデルは古い (キャッシュに残っていた) という組み合わせを起こさないためです。
+  ブラウザは、取得したモデルの SHA-256 が `sha256` と同じかも確かめます (確かめられるのは HTTPS か localhost で開いたときだけ)。
+- `prepare_web.py` は、前の版のモデル (と、以前の置き場所 `vendor/model.onnx`) を消します。
+- 手元のモデル (`--model`) は、手元で静的に配って試すためのものです。公開用のフォルダ (`deploy/cloudflare/build-site.sh`) には
+  入れられません (`source` が `release` でなければ止まります)。
 
 ## モデルカードの雛形
 
