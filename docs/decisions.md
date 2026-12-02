@@ -15,7 +15,7 @@
 3. **ブラウザ内検出では LINE / FCM に通知しない。** トークンをブラウザに置くと盗まれるため。通知はその端末の音とバイブだけで、LINE / FCM が要るときはサーバーで検出する。
 4. 同梱モデル `poop.onnx` のクラス名は `Home` と `Poop` で、**大文字・小文字を区別する** (`TARGET_CLASSES=["Poop"]`)。`.env.example` と `config.py` の既定は、`yolov8n.onnx` と `["dog"]` のまま。
 5. ONNX Runtime Web は 1.22.0 のハッシュを固定し、実行時に外部の CDN を読まない (`scripts/prepare_web.py`)。
-6. 公開するときは COOP / COEP のヘッダーを付ける。`crossOriginIsolated` になり、WebAssembly が複数スレッドで動く (推論が約 226 ms から約 88 ms に速くなった)。
+6. 公開するときは COOP / COEP のヘッダーを付ける。`crossOriginIsolated` になり、WebAssembly が複数スレッドで動く (推論が約 226 ms から約 88 ms に速くなった)。**サーバー (`poopcam-server`) から配信する PWA にも付ける** (2026-12-02、#20)。Cloudflare の公開版 (`_headers`) と同じく、`X-Content-Type-Options: nosniff` と `Referrer-Policy: no-referrer` も付け、さらに `Cache-Control: no-cache` を付ける。`Cache-Control` がないと、ブラウザが推測でしばらくキャッシュし、更新した直後に古い `sw.js` などが返ることがあった (Cloudflare は既定で `public, max-age=0, must-revalidate` なので起きない)。付けるのは静的ファイルだけで、API (`/api/`) には付けない (キャッシュの扱いは API ごとに決める)。計測は下の「サーバーから配信した PWA の COOP / COEP」。
 7. **1 回見つけたら、すぐ通知する** (`MIN_CONSECUTIVE_HITS` の既定は 1。PWA のブラウザ内検出・動画の確認も同じ)。少しの検知でもすぐ知りたい、という要望のため (2026-12-02)。以前は 3 回続けて見つけたら通知していて、1 秒ごとの検出でも数秒遅れた。誤検出が多いときは 2〜3 に上げる。同じ種類の再通知 (`COOLDOWN_SEC`) と、カメラをまたいだ間隔 (`NOTIFY_MIN_INTERVAL_SEC`) はそのままにして、通知の連投は防ぐ。本物の Tapo での誤検出の数は #16 で測る。
 8. **PWA で通知の条件を満たしたら、その端末で音を鳴らす** (設定で選ぶ。既定はずんだもんの「うんち！」)。ずんだもんの声は VOICEVOX で作ってファイルで同梱し (`scripts/make_voice.py`)、サイレン・目覚まし・ピピッは Web Audio でその場で作る (ファイルもライセンスも要らない)。ずんだもんの音源利用規約に従い、画面の下と NOTICE.md に「VOICEVOX:ずんだもん」を表示する。音声ファイルは AGPL-3.0 ではなく、その規約に従う。
 
@@ -131,3 +131,18 @@ WebGPU と WebAssembly の結果は同じだった (追加学習・4x2 の画面
 | 4x2 + 全体 + 含まれる枠を消す (しきい値 0.5〜0.8 のどれでも同じ) | 200 | 14 |
 
 ブラウザ (Mac の Chromium、WebGPU、サーバーなし) で、4x2 + 全体の 1 枚の推論は、画面写真で約 0.29 秒、4K の録画で約 0.25 秒、近くで撮った写真で約 0.17 秒。4K の録画は、送ったコマ 9 つすべてで見つかった。
+
+### サーバーから配信した PWA の COOP / COEP (2026-12-02)
+
+`poopcam-server --dry-run` から配信した PWA を、Playwright の Chromium (Mac、`navigator.hardwareConcurrency` は 8、ヘッドレス) で開き、
+ブラウザ内検出 (WebAssembly、poop-overhead v1、入力 640) の推論を測った。ヘッダーを付ける前と後で、同じ手順で比べた。
+
+| 項目 | 付ける前 | 付けた後 |
+|---|---|---|
+| `crossOriginIsolated` | `false` | `true` (Service Worker を通した 2 回目の読み込みでも) |
+| WebAssembly のスレッド数 | 1 | 4 (`detector.js` の上限) |
+| 1 枚の推論 (分割なし、10 回の中央値) | 約 208 ms | 約 59 ms |
+| 4K の 1 コマを 4x2 + 全体 (推論 9 回、PWA の既定) | 約 1.8 秒 | 約 0.54 秒 |
+
+外部へのリクエスト、読み込みの失敗、コンソールのエラーは、どちらもなかった。サーバーで検出する送信方法 (WebSocket・HTTP) も、
+付けた後に動くことを確かめた。
