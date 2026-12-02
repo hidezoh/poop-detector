@@ -50,7 +50,15 @@ class UnsupportedSchemaError(ManifestError):
 
 
 class DownloadError(RuntimeError):
-    """モデルなどを取得できなかった (通信が切れた・ハッシュや大きさが違う・大きすぎる)。"""
+    """モデルなどを取得できなかった (通信が切れた・ハッシュや大きさが違う・大きすぎる)。
+
+    content_mismatch: 最後まで受け取れたのに、中身 (ハッシュ・大きさ) が違った。
+    通信の失敗と違い、取り直しても同じなので、呼ぶ側は同じ版を取得し直さなくてよい。
+    """
+
+    def __init__(self, message: str, *, content_mismatch: bool = False) -> None:
+        super().__init__(message)
+        self.content_mismatch = content_mismatch
 
 
 @dataclass(frozen=True)
@@ -167,15 +175,18 @@ def download(
     limit = size if size is not None else MAX_MODEL_BYTES
     try:
         for attempt in range(1, retries + 1):
+            mismatch = False
             try:
                 digest, written = _fetch(session, url, tmp, limit, timeout)
             except _TooLargeError:
                 raise DownloadError(
-                    f"{dest.name} が大きすぎます ({limit} バイトを超えました)"
+                    f"{dest.name} が大きすぎます ({limit} バイトを超えました)",
+                    content_mismatch=True,
                 ) from None
             except (requests.RequestException, OSError) as e:
                 reason = f"通信エラー: {e}"
             else:
+                mismatch = True
                 if size is not None and written != size:
                     reason = f"大きさが違います ({written} バイト。{size} バイトのはず)"
                 elif digest != sha256:
@@ -185,7 +196,9 @@ def download(
                     return
             log.warning("%s: %s (%d/%d)", dest.name, reason, attempt, retries)
         raise DownloadError(
-            f"{dest.name} を取得できませんでした (通信が不安定か、配信元のファイルが変わっています)"
+            f"{dest.name} を取得できませんでした"
+            " (通信が不安定か、配信元のファイルが変わっています)",
+            content_mismatch=mismatch,
         )
     finally:
         tmp.unlink(missing_ok=True)

@@ -21,10 +21,12 @@ import signal
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from poopcam.camera import Camera, ImageFileCamera, VideoFileCamera, open_camera
 from poopcam.config import Settings, get_settings
 from poopcam.detector import AnyDetector, Detector, TiledDetector
+from poopcam.model_update import ModelUpdater
 from poopcam.notify import Notifier
 from poopcam.pipeline import DetectionPipeline
 from poopcam.storage import ImageStorage
@@ -52,9 +54,10 @@ def build_notifiers(s: Settings) -> list[Notifier]:
     return notifiers
 
 
-def build_detector(s: Settings) -> AnyDetector:
+def build_detector(s: Settings, model_path: Path | None = None) -> AnyDetector:
+    """model_path (なければ MODEL_PATH) のモデルから検出器を作り、.env のタイルの分け方で包む。"""
     detector = Detector.from_model_path(
-        s.model_path,
+        model_path or s.model_path,
         num_threads=s.num_threads,
         target_classes=s.target_classes,
         confidence_threshold=s.confidence_threshold,
@@ -81,11 +84,13 @@ def setup_logging(s: Settings) -> None:
 def run(settings: Settings, camera: Camera, detector: AnyDetector, notifiers: list[Notifier],
         storage: ImageStorage, stop_event: threading.Event, *, once: bool = False,
         dry_run: bool = False, clock: Callable[[], float] | None = None,
-        paced: bool = True) -> bool:
+        paced: bool = True, updater: ModelUpdater | None = None) -> bool:
     """カメラから一定間隔で検出する。1 コマでも処理できたら True を返す。
 
     clock: 通知の判定 (連続検出・クールダウン) に使う時計。録画を流すときは、動画の時刻を渡す。
     paced: False なら、間隔を待たずに次のコマを読む (録画を流すとき)。
+    updater: 渡すと (MODEL_UPDATE=auto)、別のスレッドで一覧ファイルを確かめ、新しいモデルの準備が
+        できたら、コマの切れ目で差し替える。
     カメラに finished があって True になったら (録画の終わり)、終わる。
     """
     pipeline = DetectionPipeline(
@@ -97,8 +102,12 @@ def run(settings: Settings, camera: Camera, detector: AnyDetector, notifiers: li
     logger.info("監視を開始: 対象=%s 間隔=%.1fs クールダウン=%.0fs",
                 sorted(detector.target_classes or []), settings.detection_interval_sec,
                 settings.cooldown_sec)
+    if updater is not None:
+        updater.start_background(stop_event)
     frames = detected = notified = 0
     while not stop_event.is_set():
+        if updater is not None:
+            updater.apply_pending(pipeline)  # 差し替えは、推論していないコマの切れ目で行う
         started = time.monotonic()
         frame = camera.read()
         if frame is not None:
@@ -141,7 +150,10 @@ def cli(argv: list[str] | None = None) -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):  # systemd の停止に対応
         signal.signal(sig, lambda *_: stop_event.set())
 
-    detector = build_detector(settings)
+    # MODEL_UPDATE=auto なら、前に取得したモデル (なければ MODEL_PATH) で動き出す
+    updater = (ModelUpdater(settings, build=build_detector)
+               if settings.model_update == "auto" else None)
+    detector = updater.load_initial() if updater else build_detector(settings)
     camera: Camera
     if args.image:
         camera = ImageFileCamera(args.image)
@@ -150,12 +162,14 @@ def cli(argv: list[str] | None = None) -> None:
     else:
         camera = open_camera(settings)
     clock = camera.clock if isinstance(camera, VideoFileCamera) else None
+    # 一覧ファイルを確かめ続けるのは、カメラで監視するときだけ (画像・録画・--once では確かめない)
+    live = not (args.image or args.video or args.once)
     try:
         processed = run(settings, camera, detector,
                         [] if args.dry_run else build_notifiers(settings),
                         ImageStorage.from_settings(settings), stop_event,
                         once=args.once, dry_run=args.dry_run, clock=clock,
-                        paced=clock is None)
+                        paced=clock is None, updater=updater if live else None)
     finally:
         camera.close()
     if args.once and not processed:

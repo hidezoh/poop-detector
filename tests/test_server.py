@@ -57,6 +57,8 @@ def test_health(tmp_path):
     client, _ = make_client(tmp_path)
     assert client.get("/api/health").json() == {
         "status": "ok", "target_classes": ["dog"], "auth_required": False,
+        # 一覧ファイルの版でないモデル (MODEL_PATH) は、名前・版・表示名を出さない
+        "model": {"source": "local", "name": None, "version": None, "label": None},
     }
 
 
