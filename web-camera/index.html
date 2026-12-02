@@ -23,6 +23,8 @@
       <canvas id="overlay"></canvas>
       <div id="placeholder">「監視を開始」を押すとカメラが起動します</div>
     </div>
+    <!-- 見えている間は鳴らし続ける。鳴っている間だけ出す (床の近くに置いたスマホでも押しやすい大きさ) -->
+    <button id="stopAlarm" type="button" hidden>🔕 音を止める</button>
 
     <!-- 状態表示 -->
     <section id="status" aria-live="polite">

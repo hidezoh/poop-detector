@@ -1,4 +1,4 @@
-// 画面に出す文字列を作る (検出の結果・通知・動画のまとめ・表示名)。
+// 画面に出す文字列を作る (検出の結果・通知・鳴らし続ける音・動画のまとめ・表示名)。
 // 読み込んだだけでは、画面の部品に触らない (Node のテストで読み込めるように)。
 
 // 画面に出すときの名前。クラス名 (通知の判定に使う) はそのままにして、表示だけ変える。
@@ -39,6 +39,23 @@ export function alertText(r, { fileVideo, now = new Date() }) {
   return fileVideo
     ? `🔔 動画の ${formatTime(r.videoTime)} で、通知の条件を満たしました (確認用なので送っていません): ${labels}`
     : `🔔 ${now.toLocaleTimeString()} に${r.local ? "検出" : "通知"}: ${labels}`;
+}
+
+/** 見つけて鳴らし始めたときの文 (サーバーが通知していないとき)。選んだ動画では、そのコマの再生位置で書く。 */
+export function foundText(labels, { fileVideo, videoTime, now = new Date() }) {
+  const what = labels.map(displayLabel).join(", ");
+  return fileVideo
+    ? `🔔 動画の ${formatTime(videoTime)} で見つけました: ${what}`
+    : `🔔 ${now.toLocaleTimeString()} に見つけました: ${what}`;
+}
+
+/** 鳴っている間に出す、止めるボタンの文字 (「鳴らさない」ではバイブと画面の表示だけなので「知らせ」)。 */
+export const stopAlarmText = (sound) => (sound === "off" ? "🔕 知らせを止める" : "🔕 音を止める");
+
+/** 止めるボタンを押したあとの文。選んだ動画では、押したときの再生位置で書く。 */
+export function silencedText({ fileVideo, videoTime, now = new Date() }) {
+  const when = fileVideo ? `動画の ${formatTime(videoTime)} で` : `${now.toLocaleTimeString()} に`;
+  return `🔕 ${when}止めました。同じフンが見えている間は、もう鳴らしません`;
 }
 
 /** 選んだ動画を検出している間の状態 (再生位置 / 長さ、送ったコマ・検出あり)。 */
