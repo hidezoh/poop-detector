@@ -251,3 +251,20 @@ test("選んだ動画: 見えなくなったかは再生位置で数える (鳴�
   await time.advance(0.25);
   assert.equal(alarm.state, IDLE);
 });
+
+test("届くのが遅れて、撮ってから 10 秒を過ぎたコマは、見つけたことにしない (表示と状態が食い違わない)", async () => {
+  const time = new FakeTime();
+  const changes = [];
+  const rings = [];
+  const alarm = new Alarm({
+    clock: () => 12, now: time.now, timers: time,
+    ring: async () => { rings.push(time.t); return { duration: 1, stop() {} }; },
+    onChange: (state) => changes.push(state),
+  });
+  assert.equal(alarm.update(true, 0), IDLE); // 0 秒のコマの結果が、再生位置 12 秒で届いた
+  await time.advance(1);
+  assert.deepEqual(changes, []);
+  assert.deepEqual(rings, []);
+  assert.equal(alarm.update(true, 5), RINGING); // 7 秒前のコマなら、見つけたことにする
+  assert.deepEqual(changes, [RINGING]);
+});

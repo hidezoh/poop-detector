@@ -58,7 +58,8 @@ export class Alarm {
   /** 検出の結果が届いたとき。found: 対象を見つけたか。at: そのコマの時刻 (省略すると今)。 */
   update(found, at = this.clock()) {
     this.check(at);
-    if (found) {
+    // 届くのが遅れて、撮ってから clearSec 秒を過ぎたコマは、見つけたことにしない (すぐ「見えなくなった」になるため)
+    if (found && this.clock() - at < this.clearSec) {
       this.lastSeen = Math.max(this.lastSeen ?? at, at);
       if (this.state === IDLE) this.set(RINGING);
     }
@@ -87,9 +88,10 @@ export class Alarm {
     if (next === this.state) return;
     const prev = this.state;
     this.state = next;
-    if (next === RINGING) this.startLoop();
-    else this.stopLoop();
+    this.stopLoop();
+    // 先に知らせてから鳴らし始める (鳴らし始めてすぐ待機に戻っても、最後の知らせが今の状態になるように)
     this.onChange(next, prev);
+    if (next === RINGING && this.state === RINGING) this.startLoop();
   }
 
   startLoop() {

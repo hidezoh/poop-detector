@@ -166,6 +166,12 @@ function newAlarm(clock) {
   });
 }
 
+/** 鳴らす・止めるをやめる (監視を止めたとき・動画が終わったとき)。遅れて届いた結果でも、もう鳴らさない。 */
+function endAlarm() {
+  alarm?.reset();
+  alarm = null;
+}
+
 /**
  * 監視中・選んだ動画の 1 コマの結果で、鳴らす・止めるを決める (選んだ画像では呼ばない)。
  * サーバーで検出しているときも、LINE / FCM の通知 (r.notified) とは切り離し、対象のクラスが見えているかで決める。
@@ -564,6 +570,12 @@ function judgeVideoFrame(r, at, targets) {
   }
 }
 
+// 選んだ動画が終わったら、最後のコマの結果を待つ間も、すぐ音を止める。判定の時計 (再生位置) が止まるので、
+// 待っても「見えなくなった」にならないため。遅れて届いた結果でも、もう鳴らさない
+video.addEventListener("ended", () => {
+  if (fileVideo) endAlarm();
+});
+
 function fileVideoState() {
   return fileVideoStateText(video.currentTime, video.duration, videoStats);
 }
@@ -573,7 +585,7 @@ function finishFileVideo() {
   running = false;
   clearTimeout(timer);
   inFlight = false;
-  alarm?.reset(); // 動画が終わったら、音も止める
+  endAlarm(); // 動画が終わったら、音も止める
   stage.classList.remove("running");
   toggleBtn.textContent = "監視を開始";
   setState(finishText(videoStats), videoStats.detected ? "ok" : "idle");
@@ -772,7 +784,7 @@ async function stop() {
   inFlight = false;
   clearTimeout(wsRetryTimer); // 再接続待ちが残っていると、次の開始のあとで 2 本目のソケットを作る
   wsRetryTimer = null;
-  alarm?.reset(); // 監視を止めたら、音も止める
+  endAlarm(); // 監視を止めたら、音も止める
   const sock = ws;
   ws = null; // 先に外しておくと、閉じたときのイベントは古いソケットのものとして無視される
   sock?.close();
