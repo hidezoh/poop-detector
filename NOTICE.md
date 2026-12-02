@@ -33,6 +33,15 @@
 | YOLOv8 / ultralytics (Ultralytics) | AGPL-3.0 | 学習・ONNX 変換のベース。ラズパイでの推論には使わない |
 | poop-overhead v1 (`poop-overhead.onnx`、[GitHub の Releases](https://github.com/hidezoh/poopcam/releases/tag/poop-overhead-v1)) | AGPL-3.0。学習データの一部は Dog Poop (CC BY 4.0) | `poop.onnx` を、Dog Poop と、作者が撮影した映像から作ったタイル (非公開) で追加学習したもの。天井の 4K カメラ向け。公開版の PWA (ブラウザ内検出) の既定のモデル。再配布するときは、上の学習データの表示を付けてください |
 
+## 開発用のスキル (Claude Code)
+
+| 名前 | 出典 | ライセンス |
+|---|---|---|
+| refactor-plan (`.claude/skills/refactor-plan/`) | [github/awesome-copilot](https://github.com/github/awesome-copilot/tree/c0d4a0583c55c829aa0f20b98423cb2bc1242ae1/skills/refactor-plan) の `skills/refactor-plan/SKILL.md` (コミット c0d4a05、2026-05-11 の版) を、**そのまま**置いたもの | MIT (Copyright GitHub, Inc.。全文は `.claude/skills/refactor-plan/LICENSE`) |
+
+アプリには含まれません (リポジトリを開いた Claude Code が読む、開発用の指示だけです)。更新するときは、上流の
+最新の版を読み直してから、コミットの番号を変えてください。
+
 ## ライブラリ
 
 | 名前 | ライセンス |
