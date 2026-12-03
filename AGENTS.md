@@ -5,7 +5,7 @@ Claude Code (`CLAUDE.md` から読み込む) と Codex (PR のレビュー) で�
 
 **主役は、古いスマホのペットカメラ (PWA のブラウザ内検出。家のサーバーなし)** (2026-12-03〜、`docs/decisions.md` の 35)。
 ラズパイモード・IP カメラ (Tapo)・`poopcam-server`・LINE / FCM は残して凍結する (動くように保ち、不具合の修正だけ)。
-Tapo は別のリポジトリで開発を続ける。新しい機能は、古いスマホの PWA と Cloudflare Workers (`deploy/cloudflare/`) に足す。
+Tapo は別のリポジトリ (hidezoh/poopcam-ipcam) で開発を続ける。新しい機能は、古いスマホの PWA と Cloudflare Workers (`deploy/cloudflare/`) に足す。
 
 ## 構成
 
